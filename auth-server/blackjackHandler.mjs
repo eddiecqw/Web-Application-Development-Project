@@ -5,15 +5,15 @@ export const blackjackRooms = {};
 // ==========================================
 // 1. 核心演算法
 // ==========================================
-function createShoe(deckCount) {
+function createShoe(deckCount = 4) {
   const suits = ['♠', '♥', '♣', '♦'];
   const ranks = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
-  let shoe = [];
+  const shoe = [];
   for (let d = 0; d < deckCount; d++) {
-    for (let suit of suits) {
-      for (let rank of ranks) {
-        let value = (rank === 'A') ? 11 : (['J', 'Q', 'K'].includes(rank) ? 10 : parseInt(rank));
-        let color = (suit === '♥' || suit === '♦') ? 'red' : 'black';
+    for (const suit of suits) {
+      for (const rank of ranks) {
+        const value = rank === 'A' ? 11 : ['J', 'Q', 'K'].includes(rank) ? 10 : parseInt(rank, 10);
+        const color = suit === '♥' || suit === '♦' ? 'red' : 'black';
         shoe.push({ suit, rank, value, color });
       }
     }
@@ -25,10 +25,24 @@ function createShoe(deckCount) {
   return shoe;
 }
 
+function drawCard(room) {
+  if (!room.shoe || room.shoe.length === 0) {
+    room.shoe = createShoe(room.settings?.deckCount || 4);
+  }
+  return room.shoe.pop();
+}
+
+function clearRoomTimer(room) {
+  if (room && room._showdownTimer) {
+    clearTimeout(room._showdownTimer);
+    room._showdownTimer = null;
+  }
+}
+
 function calculateScore(hand) {
   let score = 0;
   let aces = 0;
-  for (let card of hand) {
+  for (const card of hand) {
     if (!card || card.isHidden) continue;
     score += card.value;
     if (card.rank === 'A') aces += 1;
@@ -40,21 +54,19 @@ function calculateScore(hand) {
   return score;
 }
 
-// ✨ 針對不同玩家，客製化過濾暗牌
+// 針對不同玩家，客製化過濾暗牌
 function getSafeRoomState(room, username) {
-  const safeRoom = JSON.parse(JSON.stringify(room));
-  delete safeRoom.shoe;
-  
+  const { shoe: _shoe, _showdownTimer, ...rest } = room;
+  const safeRoom = JSON.parse(JSON.stringify(rest));
+
   if (safeRoom.status === 'playing') {
-    // 隱藏莊家第二張牌
     if (safeRoom.dealer && safeRoom.dealer.hand.length >= 2) {
       safeRoom.dealer.hand[1] = { isHidden: true };
-      safeRoom.dealer.score = calculateScore([safeRoom.dealer.hand[0]]); 
+      safeRoom.dealer.score = calculateScore([safeRoom.dealer.hand[0]]);
     }
-    // ✨ 隱藏其他閒家的第二張(含)以後的牌
     safeRoom.players.forEach(p => {
       if (p.name !== username && p.hand.length > 0) {
-        p.hand = p.hand.map((card, idx) => idx === 0 ? card : { isHidden: true });
+        p.hand = p.hand.map((card, idx) => (idx === 0 ? card : { isHidden: true }));
         p.score = calculateScore([p.hand[0]]);
       }
     });
@@ -62,14 +74,12 @@ function getSafeRoomState(room, username) {
   return safeRoom;
 }
 
-// 共用的廣播函數
 function broadcastToRoom(roomId, eventType, wss) {
   const room = blackjackRooms[roomId];
   if (!room) return;
   const playerNames = room.players.map(p => p.name);
   wss.clients.forEach(client => {
     if (client.readyState === 1 && client._username && playerNames.includes(client._username)) {
-      // 每個 client 收到屬於自己的安全封包
       const safeRoom = getSafeRoomState(room, client._username);
       client.send(JSON.stringify({ type: eventType, data: { room: safeRoom } }));
     }
@@ -79,34 +89,34 @@ function broadcastToRoom(roomId, eventType, wss) {
 // ==========================================
 // 2. 回合推進與結算邏輯
 // ==========================================
-function advanceTurn(roomId, wss) {
+function advanceTurn(roomId, wss, activeEventType = 'BJ_GAME_UPDATE') {
   const room = blackjackRooms[roomId];
   if (!room) return;
 
   room.currentPlayerIndex += 1;
 
-  // ✨ 如果這局的玩家是「莊家」，直接跳過他的閒家回合
-  while (room.currentPlayerIndex < room.players.length && room.players[room.currentPlayerIndex].name === room.dealerName) {
+  while (
+    room.currentPlayerIndex < room.players.length &&
+    room.players[room.currentPlayerIndex].name === room.dealerName
+  ) {
     room.currentPlayerIndex++;
   }
 
   if (room.currentPlayerIndex >= room.players.length) {
     room.status = 'showdown';
     room.turn = 'dealer';
-    
-    // 莊家補牌
+
     while (room.dealer.score < 17) {
-      room.dealer.hand.push(room.shoe.pop());
+      room.dealer.hand.push(drawCard(room));
       room.dealer.score = calculateScore(room.dealer.hand);
     }
 
-    // ✨ 結算邏輯 (加入玩家當莊的籌碼轉移)
-    let dealerProfit = 0; 
+    let dealerProfit = 0;
     const isDealerBJ = room.dealer.score === 21 && room.dealer.hand.length === 2;
 
     room.players.forEach(player => {
-      if (player.name === room.dealerName) return; // 莊家不參與一般結算
-      
+      if (player.name === room.dealerName) return;
+
       const pScore = player.score;
       const dScore = room.dealer.score;
       const bet = player.currentBet;
@@ -115,20 +125,24 @@ function advanceTurn(roomId, wss) {
       if (pScore > 21) {
         player.result = '爆牌 (Bust)';
         player.scoreChange = -bet;
-        dealerProfit += bet; // 莊家贏錢
+        dealerProfit += bet;
       } else if (isPlayerBJ && !isDealerBJ) {
         player.result = 'Blackjack! 贏 1.5 倍';
-        player.chips += bet + (bet * 1.5);
+        player.chips += bet + bet * 1.5;
         player.scoreChange = bet * 1.5;
-        dealerProfit -= (bet * 1.5); // 莊家賠錢
+        dealerProfit -= bet * 1.5;
+      } else if (isDealerBJ && !isPlayerBJ) {
+        player.result = '莊家 Blackjack';
+        player.scoreChange = -bet;
+        dealerProfit += bet;
       } else if (dScore > 21) {
         player.result = '莊家爆牌，你贏了！';
-        player.chips += (bet * 2); 
+        player.chips += bet * 2;
         player.scoreChange = bet;
         dealerProfit -= bet;
       } else if (pScore > dScore) {
         player.result = '贏了！';
-        player.chips += (bet * 2);
+        player.chips += bet * 2;
         player.scoreChange = bet;
         dealerProfit -= bet;
       } else if (pScore === dScore) {
@@ -142,77 +156,104 @@ function advanceTurn(roomId, wss) {
       }
     });
 
-    // 結算玩家莊家的籌碼
     const dealerPlayer = room.players.find(p => p.name === room.dealerName);
     if (dealerPlayer) {
       dealerPlayer.chips += dealerProfit;
       dealerPlayer.scoreChange = dealerProfit;
-      dealerPlayer.result = dealerProfit >= 0 ? `當莊贏了 ${dealerProfit}` : `當莊輸了 ${Math.abs(dealerProfit)}`;
+      dealerPlayer.result =
+        dealerProfit >= 0 ? `當莊贏了 ${dealerProfit}` : `當莊輸了 ${Math.abs(dealerProfit)}`;
     }
 
     broadcastToRoom(roomId, 'BJ_SHOWDOWN', wss);
 
-    setTimeout(() => {
-      if (blackjackRooms[roomId]) {
-        blackjackRooms[roomId].status = 'waiting';
-        // ✨ 如果是輪流當莊，切換下一個莊家
-        if (blackjackRooms[roomId].settings.rotateDealer) {
-          blackjackRooms[roomId].dealerIndex = (blackjackRooms[roomId].dealerIndex + 1) % blackjackRooms[roomId].players.length;
-          blackjackRooms[roomId].dealerName = blackjackRooms[roomId].players[blackjackRooms[roomId].dealerIndex].name;
+    clearRoomTimer(room);
+    room._showdownTimer = setTimeout(() => {
+      const currentRoom = blackjackRooms[roomId];
+      if (currentRoom) {
+        currentRoom._showdownTimer = null;
+        currentRoom.status = 'waiting';
+        if (currentRoom.settings.rotateDealer && currentRoom.players.length > 0) {
+          currentRoom.dealerIndex = (currentRoom.dealerIndex + 1) % currentRoom.players.length;
+          currentRoom.dealerName = currentRoom.players[currentRoom.dealerIndex].name;
         }
-        blackjackRooms[roomId].players.forEach(p => {
-          p.hand = []; p.score = 0; p.currentBet = 0; p.result = null; p.scoreChange = 0; p.status = 'waiting';
+        currentRoom.players.forEach(p => {
+          p.hand = [];
+          p.score = 0;
+          p.currentBet = 0;
+          p.result = null;
+          p.scoreChange = 0;
+          p.status = 'waiting';
         });
-        blackjackRooms[roomId].dealer = { hand: [], score: 0 };
+        currentRoom.dealer = { hand: [], score: 0 };
         broadcastToRoom(roomId, 'BJ_ROUND_ENDED', wss);
       }
     }, 4000);
-
   } else {
     room.turn = room.players[room.currentPlayerIndex].name;
     if (room.players[room.currentPlayerIndex].score === 21) {
-      advanceTurn(roomId, wss);
+      advanceTurn(roomId, wss, activeEventType);
     } else {
-      broadcastToRoom(roomId, 'BJ_GAME_UPDATE', wss);
+      broadcastToRoom(roomId, activeEventType, wss);
     }
   }
 }
 
-// ✨ 處理玩家離開房間與「房主繼承」
+// 處理玩家離開房間與房主繼承
 function handlePlayerLeave(roomId, username, wss) {
   const room = blackjackRooms[roomId];
   if (!room) return;
 
-  room.players = room.players.filter(p => p.name !== username);
+  const leavingIdx = room.players.findIndex(p => p.name === username);
+  if (leavingIdx === -1) return;
+
+  room.players.splice(leavingIdx, 1);
 
   if (room.players.length === 0) {
+    clearRoomTimer(room);
     delete blackjackRooms[roomId];
     return;
   }
 
-  // ✨ 房主繼承給下一個人
   if (room.owner === username) {
-    room.owner = room.players[0].name; 
+    room.owner = room.players[0].name;
   }
+  room.dealerIndex = room.dealerIndex % room.players.length;
 
   if (room.status === 'playing') {
     if (room.dealerName === username) {
-      // 莊家逃跑了，強制結束本局
+      clearRoomTimer(room);
       wss.clients.forEach(c => {
         if (c.readyState === 1 && c._bjRoomId === roomId) {
-          c.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '莊家逃跑了，本局強制結束！' } }));
+          c.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '莊家離開房間，本局底注已退還並強制結束！' } }));
         }
       });
       room.status = 'waiting';
-      room.players.forEach(p => { p.hand = []; p.score = 0; p.currentBet = 0; p.result = null; p.scoreChange = 0; });
+      room.dealerName = room.settings.rotateDealer ? room.players[room.dealerIndex].name : 'System';
+      room.players.forEach(p => {
+        p.chips += p.currentBet || 0;
+        p.hand = [];
+        p.score = 0;
+        p.currentBet = 0;
+        p.result = null;
+        p.scoreChange = 0;
+        p.status = 'waiting';
+      });
+      room.dealer = { hand: [], score: 0 };
       broadcastToRoom(roomId, 'BJ_ROUND_ENDED', wss);
       return;
     }
-    if (room.turn === username) {
+
+    if (leavingIdx < room.currentPlayerIndex) {
+      room.currentPlayerIndex -= 1;
+    } else if (room.turn === username) {
+      room.currentPlayerIndex -= 1;
       advanceTurn(roomId, wss);
       return;
     }
+  } else if (room.status === 'waiting' && room.settings.rotateDealer && room.dealerName === username) {
+    room.dealerName = room.players[room.dealerIndex].name;
   }
+
   broadcastToRoom(roomId, 'BJ_PLAYER_JOINED', wss);
 }
 
@@ -220,44 +261,57 @@ function handlePlayerLeave(roomId, username, wss) {
 // 3. 路由處理器
 // ==========================================
 export function handleBlackjackMessage(ws, type, data, wss, callbacks) {
-  const { roomId, username } = data;
+  const { username } = data;
+  const roomId = data.roomId ? String(data.roomId).trim().toUpperCase() : data.roomId;
 
   switch (type) {
     case 'BJ_CREATE_ROOM': {
-      for (const id in blackjackRooms) {
-        if (blackjackRooms[id].owner === username) delete blackjackRooms[id];
+      if (ws._bjRoomId) {
+        handlePlayerLeave(ws._bjRoomId, username, wss);
       }
+
       const newRoomId = Math.random().toString(36).substring(2, 8).toUpperCase();
       ws._bjRoomId = newRoomId;
 
       const settings = {
-        timeLimit: data.timeLimit || 15,
-        baseBet: data.baseBet || 10,
-        deckCount: data.deckCount || 4,
-        rotateDealer: data.rotateDealer || false 
+        timeLimit: Number(data.timeLimit) || 15,
+        baseBet: Number(data.baseBet) || 10,
+        deckCount: Number(data.deckCount) || 4,
+        rotateDealer: Boolean(data.rotateDealer),
       };
 
       blackjackRooms[newRoomId] = {
         id: newRoomId,
         owner: username,
-        status: 'waiting', 
-        settings: settings,
+        status: 'waiting',
+        settings,
         shoe: [],
         dealerIndex: 0,
         dealerName: settings.rotateDealer ? username : 'System',
         dealer: { hand: [], score: 0 },
-        // ✨ 加入 nickname 欄位
-        players: [{ 
-          name: username, 
-          nickname: data.nickname || username.split('@')[0], 
-          chips: 1000, hand: [], score: 0, currentBet: 0, result: null, scoreChange: 0, status: 'waiting' 
-        }]
+        players: [
+          {
+            name: username,
+            nickname: data.nickname || username.split('@')[0],
+            chips: 1000,
+            hand: [],
+            score: 0,
+            currentBet: 0,
+            result: null,
+            scoreChange: 0,
+            status: 'waiting',
+          },
+        ],
       };
 
-      ws.send(JSON.stringify({
-        type: 'BJ_ROOM_CREATED',
-        data: { roomId: newRoomId, room: getSafeRoomState(blackjackRooms[newRoomId], username) }
-      }));
+      if (ws.readyState === 1) {
+        ws.send(
+          JSON.stringify({
+            type: 'BJ_ROOM_CREATED',
+            data: { roomId: newRoomId, room: getSafeRoomState(blackjackRooms[newRoomId], username) },
+          })
+        );
+      }
 
       if (callbacks && callbacks.onRoomCreated) callbacks.onRoomCreated(newRoomId, '21點 (Blackjack)');
       break;
@@ -265,37 +319,54 @@ export function handleBlackjackMessage(ws, type, data, wss, callbacks) {
 
     case 'BJ_JOIN_ROOM': {
       const room = blackjackRooms[roomId];
-      if (!room) return ws.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '房間不存在' } }));
-      if (room.status !== 'waiting') return ws.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '遊戲進行中，無法加入' } }));
+      if (!room) {
+        return ws.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '房間不存在或已解散' } }));
+      }
+      const alreadyIn = room.players.some(p => p.name === username);
+      if (!alreadyIn && room.status !== 'waiting') {
+        return ws.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '遊戲進行中，無法加入' } }));
+      }
+      if (!alreadyIn && room.players.length >= 6) {
+        return ws.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '房間人數已滿，無法加入' } }));
+      }
+
+      if (ws._bjRoomId && ws._bjRoomId !== roomId) {
+        handlePlayerLeave(ws._bjRoomId, username, wss);
+      }
       ws._bjRoomId = roomId;
-      
-      if (!room.players.some(p => p.name === username)) {
-        // ✨ 加入 nickname 欄位
-        room.players.push({ 
-          name: username, 
-          nickname: data.nickname || username.split('@')[0], 
-          chips: 1000, hand: [], score: 0, currentBet: 0, result: null, scoreChange: 0, status: 'waiting' 
+
+      if (!alreadyIn) {
+        room.players.push({
+          name: username,
+          nickname: data.nickname || username.split('@')[0],
+          chips: 1000,
+          hand: [],
+          score: 0,
+          currentBet: 0,
+          result: null,
+          scoreChange: 0,
+          status: 'waiting',
         });
       }
       broadcastToRoom(roomId, 'BJ_PLAYER_JOINED', wss);
       break;
     }
-    
+
     case 'BJ_START_GAME': {
       const room = blackjackRooms[roomId];
-      if (!room || room.owner !== username) return;
+      if (!room || room.owner !== username || room.status !== 'waiting') return;
 
-      // ✨ 如果開啟輪流做莊，檢查人數
       if (room.settings.rotateDealer && room.players.length < 2) {
         return ws.send(JSON.stringify({ type: 'BJ_ERROR', data: { message: '輪流做莊模式至少需要 2 名玩家！' } }));
       }
 
-      room.status = 'playing'; 
+      clearRoomTimer(room);
+      room.status = 'playing';
       room.shoe = createShoe(room.settings.deckCount);
-      
-      // 更新本局莊家
+
       if (room.settings.rotateDealer) {
-        room.dealerName = room.players[room.dealerIndex % room.players.length].name;
+        room.dealerIndex = room.dealerIndex % room.players.length;
+        room.dealerName = room.players[room.dealerIndex].name;
       } else {
         room.dealerName = 'System';
       }
@@ -304,24 +375,26 @@ export function handleBlackjackMessage(ws, type, data, wss, callbacks) {
         if (player.name === room.dealerName) {
           player.status = 'dealer';
           player.hand = [];
+          player.score = 0;
+          player.currentBet = 0;
+          player.result = null;
+          player.scoreChange = 0;
         } else {
-          player.chips -= room.settings.baseBet; 
+          player.chips -= room.settings.baseBet;
           player.currentBet = room.settings.baseBet;
           player.result = null;
           player.scoreChange = 0;
-          player.hand = [room.shoe.pop(), room.shoe.pop()];
+          player.hand = [drawCard(room), drawCard(room)];
           player.score = calculateScore(player.hand);
           player.status = 'playing';
         }
       });
 
-      room.dealer = { hand: [room.shoe.pop(), room.shoe.pop()] };
+      room.dealer = { hand: [drawCard(room), drawCard(room)] };
       room.dealer.score = calculateScore(room.dealer.hand);
 
-      room.currentPlayerIndex = -1; // 初始化
-      advanceTurn(roomId, wss); // 自動跳到第一個閒家
-      
-      broadcastToRoom(roomId, 'BJ_GAME_STARTED', wss);
+      room.currentPlayerIndex = -1;
+      advanceTurn(roomId, wss, 'BJ_GAME_STARTED');
       break;
     }
 
@@ -329,8 +402,10 @@ export function handleBlackjackMessage(ws, type, data, wss, callbacks) {
       const room = blackjackRooms[roomId];
       if (!room || room.status !== 'playing' || room.turn !== username) return;
 
-      const player = room.players[room.currentPlayerIndex];
-      player.hand.push(room.shoe.pop());
+      const player = room.players.find(p => p.name === username);
+      if (!player) return;
+
+      player.hand.push(drawCard(room));
       player.score = calculateScore(player.hand);
 
       if (player.score >= 21) advanceTurn(roomId, wss);
@@ -351,15 +426,16 @@ export function handleBlackjackMessage(ws, type, data, wss, callbacks) {
       const playerNames = room.players.map(p => p.name);
       wss.clients.forEach(client => {
         if (client.readyState === 1 && client._username && playerNames.includes(client._username)) {
-          client.send(JSON.stringify({ type: 'BJ_SHOW_EMOJI', data: { username: username, emoji: data.emoji } }));
+          client.send(JSON.stringify({ type: 'BJ_SHOW_EMOJI', data: { username, emoji: data.emoji } }));
         }
       });
       break;
     }
 
     case 'BJ_LEAVE_ROOM': {
+      const targetId = roomId || ws._bjRoomId;
       delete ws._bjRoomId;
-      handlePlayerLeave(roomId, username, wss);
+      if (targetId) handlePlayerLeave(targetId, username, wss);
       break;
     }
   }
@@ -367,6 +443,5 @@ export function handleBlackjackMessage(ws, type, data, wss, callbacks) {
 
 export function cleanupBlackjackConnection(username, roomId, wss) {
   if (!roomId) return;
-  delete wss._bjRoomId;
   handlePlayerLeave(roomId, username, wss);
 }

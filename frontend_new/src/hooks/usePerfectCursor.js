@@ -6,11 +6,14 @@ export function usePerfectCursor(cb, point) {
 
   React.useLayoutEffect(() => {
     if (point) pc.addPoint(point)
+  }, [pc, point])
+
+  React.useLayoutEffect(() => {
     return () => pc.dispose()
   }, [pc])
 
   const onPointChange = React.useCallback(
-    point => pc.addPoint(point),
+    p => pc.addPoint(p),
     [pc]
   )
 

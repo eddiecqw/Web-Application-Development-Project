@@ -7,8 +7,7 @@ import GameLobby from '../components/Game/GameLobby';
 export default function DrawGuessPage({ user }) {
   const canvasRef = useRef();
   const navigate = useNavigate();
-  const location = useLocation(); 
-  const autoJoinInterval = useRef(null);
+  const location = useLocation();
   const [messages, setMessages] = useState([]);
   
   const chatBoxRef = useRef(null);
@@ -42,9 +41,27 @@ export default function DrawGuessPage({ user }) {
   const wsUrl = `${baseWsUrl}?username=${encodeURIComponent(user.email)}`;
   
   const {
-    createRoom, joinRoom, sendDrawData, submitGuess, leaveRoom, 
-    gameState: { roomId, players, isPainter, playerId, currentWord, categories },// ✨ 加入 categories
+    createRoom, joinRoom, sendDrawData, submitGuess, leaveRoom,
+    gameState: { roomId, players, isPainter, playerId, currentWord, wordLength, categories },
   } = useGameSocket(wsUrl, {
+    GAME_ROOM_CREATED: (data) => {
+      if (data.hasTimeLimit) {
+        setTimeLeft(data.remainingTime ?? data.timeLimit);
+        setIsTimerActive(true);
+      } else {
+        setIsTimerActive(false);
+        setTimeLeft(null);
+      }
+    },
+    GAME_JOINED: (data) => {
+      if (data.hasTimeLimit) {
+        setTimeLeft(data.remainingTime ?? data.timeLimit);
+        setIsTimerActive(true);
+      } else {
+        setIsTimerActive(false);
+        setTimeLeft(null);
+      }
+    },
     DRAW_DATA_RECEIVED: (data) => {
       if (data.path && data.path.action === 'UNDO') canvasRef.current?.undo(false); 
       else if (data.path && data.path.action === 'CLEAR') canvasRef.current?.clear(false);
@@ -60,7 +77,7 @@ export default function DrawGuessPage({ user }) {
       }
       setMessages(prev => [...prev, {
         ...data,
-        text: data.isCorrect ? `🎉 猜中了！正確答案：${data.guess}` : `❌ 猜錯了，繼續努力！`
+        text: data.isCorrect ? `🎉 猜中了！正確答案：${data.correctWord || data.guess}` : `❌ 猜錯了，繼續努力！`
       }]);
     },
     GAME_NEW_ROUND: (data) => {
@@ -68,56 +85,38 @@ export default function DrawGuessPage({ user }) {
       if (data.hasTimeLimit) {
         setTimeLeft(data.timeLimit);
         setIsTimerActive(true);
-      } else setIsTimerActive(false);
+      } else {
+        setIsTimerActive(false);
+        setTimeLeft(null);
+      }
     }
   });
 
-// ✨ 一鍵加入：你畫我猜專用版本 (不需要傳入 nickname)
+  // 一鍵加入：透過佇列機制單次加入，避免無效房間重複觸發彈窗
   useEffect(() => {
     if (location.state?.autoJoinRoomId && !roomId) {
       const targetId = location.state.autoJoinRoomId;
-      
-      autoJoinInterval.current = setInterval(() => {
-        joinRoom(targetId); // 🎨 這裡直接呼叫，不傳 nickname
-      }, 300);
-
-      navigate(location.pathname, { replace: true });
+      joinRoom(targetId);
+      navigate(location.pathname, { replace: true, state: null });
     }
   }, [location.state, navigate, location.pathname, joinRoom, roomId]);
-
-  useEffect(() => {
-    if (roomId && autoJoinInterval.current) {
-      clearInterval(autoJoinInterval.current);
-      autoJoinInterval.current = null;
-    }
-  }, [roomId]);
-
-  useEffect(() => {
-    return () => { if (autoJoinInterval.current) clearInterval(autoJoinInterval.current); };
-  }, []);
 
   useEffect(() => {
     if (chatBoxRef.current) chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
   }, [messages]);
 
   useEffect(() => {
-    if (roomId && !isMuted) bgmSound.current.play().catch(e => console.log('BGM阻擋:', e));
-    else bgmSound.current.pause();
-    return () => bgmSound.current.pause();
+    const bgm = bgmSound.current;
+    if (roomId && !isMuted) bgm.play().catch(e => console.log('BGM阻擋:', e));
+    else bgm.pause();
+    return () => bgm.pause();
   }, [roomId, isMuted]);
 
   useEffect(() => {
     if (!isTimerActive || timeLeft === null || timeLeft <= 0) return;
-    const timerId = setInterval(() => setTimeLeft(prev => prev - 1), 1000);
+    const timerId = setInterval(() => setTimeLeft(prev => (prev > 0 ? prev - 1 : 0)), 1000);
     return () => clearInterval(timerId);
   }, [isTimerActive, timeLeft]);
-
-  useEffect(() => {
-    if (isTimerActive && timeLeft === 0) {
-      setIsTimerActive(false);
-      setMessages(prev => [...prev, { playerName: 'System', guess: '時間到！準備進入下一輪', isCorrect: false }]);
-    }
-  }, [timeLeft, isTimerActive]);
 
   const handleLeaveGame = () => {
     if (window.confirm("⚠️ 確定要主動離開遊戲嗎？\n\n主動返回聊天室將會清除您當前的房間紀錄！")) {
@@ -288,14 +287,18 @@ export default function DrawGuessPage({ user }) {
                 <span style={{ fontSize: '1.4rem', color: '#ea580c', fontWeight: '900', letterSpacing: '1px' }}>{currentWord}</span>
               </div>
             ) : (
-              <form onSubmit={handleGuessSubmit} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <form onSubmit={handleGuessSubmit} style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {wordLength > 0 && (
+                  <span style={{ background: '#fef3c7', color: '#b45309', padding: '6px 10px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 'bold', border: '1px solid #fcd34d', whiteSpace: 'nowrap' }}>
+                    💡 {wordLength} 個字
+                  </span>
+                )}
                 <input
                   type="text"
                   value={guess}
                   onChange={(e) => setGuess(e.target.value)}
                   placeholder="輸入你的猜測..."
-                  style={{ flex: 1, padding: '8px 12px', fontSize: '0.95rem', color: '#1e293b', border: '2px solid #fcd34d', borderRadius: '8px', outline: 'none', background: '#fff' }}
-                  // style={{ flex: 1, padding: '8px 12px', fontSize: '0.95rem', border: '2px solid #fcd34d', borderRadius: '8px', outline: 'none', background: '#fff' }}
+                  style={{ flex: 1, minWidth: '140px', padding: '8px 12px', fontSize: '0.95rem', color: '#1e293b', border: '2px solid #fcd34d', borderRadius: '8px', outline: 'none', background: '#fff' }}
                 />
                 <button type="submit" style={{ padding: '8px 20px', background: 'linear-gradient(to right, #f59e0b, #ea580c)', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', fontSize: '0.95rem', cursor: 'pointer', boxShadow: '0 2px 6px rgba(234, 88, 12, 0.3)' }}>
                   送出

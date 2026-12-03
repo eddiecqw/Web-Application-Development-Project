@@ -6,8 +6,7 @@ import BlackjackLobby from '../components/Game/BlackjackLobby';
 export default function BlackjackPage({ user }) {
   // ✨ React Hook 規則：所有原生的 Hook 都放在組件的最上方
   const navigate = useNavigate();
-  const location = useLocation(); 
-  const autoJoinInterval = useRef(null); // 用來存放自動重試的計時器
+  const location = useLocation();
 
   const username = user.email;
   const baseWsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:53840/ws';
@@ -16,7 +15,6 @@ export default function BlackjackPage({ user }) {
   const [showRules, setShowRules] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [activeEmojis, setActiveEmojis] = useState({});
-  const [glow, setGlow] = useState(false); 
   const EMOJI_LIST = ['😎', '😭', '🤡', '💸', '😀', '😡', '💩', '🎉'];
   
   const [isBgmPlaying, setIsBgmPlaying] = useState(false);
@@ -39,11 +37,6 @@ export default function BlackjackPage({ user }) {
     setIsBgmPlaying(!isBgmPlaying);
   };
 
-  useEffect(() => {
-    const interval = setInterval(() => setGlow(g => !g), 800);
-    return () => clearInterval(interval);
-  }, []);
-
   // ==========================================
   // 🔌 1. 建立 Socket 連線並解構出 roomId 與操作函數
   // ==========================================
@@ -61,35 +54,13 @@ export default function BlackjackPage({ user }) {
   // 🚀 2. 一鍵加入核心邏輯 (必須放在 roomId 定義之後)
   // ==========================================
   useEffect(() => {
-    // 檢查：如果路由帶有 autoJoinRoomId 且目前還沒進入房間
     if (location.state?.autoJoinRoomId && !roomId) {
       const targetId = location.state.autoJoinRoomId;
       const nickname = user.email.split('@')[0];
-      
-      // 每 300 毫秒嘗試敲一次門，確保 WebSocket 已經打開
-      autoJoinInterval.current = setInterval(() => {
-        joinRoom(targetId, nickname);
-      }, 300);
-
-      // 替換掉歷史紀錄，這樣玩家按 F5 就不會重複觸發自動加入
-      navigate(location.pathname, { replace: true });
+      joinRoom(targetId, nickname);
+      navigate(location.pathname, { replace: true, state: null });
     }
   }, [location.state, navigate, location.pathname, user.email, joinRoom, roomId]);
-
-  // 當成功取得 roomId (代表已經成功加入) 時，立刻清除重試計時器
-  useEffect(() => {
-    if (roomId && autoJoinInterval.current) {
-      clearInterval(autoJoinInterval.current);
-      autoJoinInterval.current = null;
-    }
-  }, [roomId]);
-
-  // 組件卸載時的安全清除機制
-  useEffect(() => {
-    return () => {
-      if (autoJoinInterval.current) clearInterval(autoJoinInterval.current);
-    };
-  }, []);
 
   // ==========================================
   // 🎮 3. 遊戲狀態邏輯
@@ -274,7 +245,7 @@ export default function BlackjackPage({ user }) {
             ) : (
               isPlaying && (
                 <div style={{ background: 'rgba(0,0,0,0.7)', color: (amIDealer ? dealer?.score : me.score) > 21 ? '#ff1744' : '#00e676', padding: '3px 10px', borderRadius: '10px', border: `1px solid ${(amIDealer ? dealer?.score : me.score) > 21 ? '#ff1744' : '#00e676'}`, fontSize: '0.85rem', marginTop: '8px', display: 'inline-block' }}>
-                  點數：{(amIDealer ? dealer?.score : me.score) || 0} {roomData.status === 'playing' ? ' + ?' : ''} {(!amIDealer || roomData.turn === 'dealer') && (amIDealer ? dealer?.score : me.score) > 21 && '(爆牌)'}
+                  點數：{(amIDealer ? dealer?.score : me.score) || 0}{amIDealer && roomData.status === 'playing' ? ' + ?' : ''} {(!amIDealer || roomData.turn === 'dealer') && (amIDealer ? dealer?.score : me.score) > 21 && '(爆牌)'}
                 </div>
               )
             )}

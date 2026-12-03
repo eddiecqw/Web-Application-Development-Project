@@ -12,7 +12,9 @@ export default function Match3Lobby({ onCreateRoom, onJoinRoom, onBack, username
         const response = await fetch(`${baseUrl}/api/match3-rooms`);
         const data = await response.json();
         if (data.success) setAvailableRooms(data.rooms);
-      } catch (error) {}
+      } catch {
+        // Ignore fetch errors while polling
+      }
     };
     fetchRooms();
     const interval = setInterval(fetchRooms, 3000);

@@ -38,8 +38,7 @@ function compareHands(handA, resultA, handB, resultB) {
 
 export default function NiuNiuPage({ user }) {
   const navigate = useNavigate();
-  const location = useLocation(); 
-  const autoJoinInterval = useRef(null);
+  const location = useLocation();
   const username = user.email;
   const wsUrl = `${import.meta.env.VITE_WS_URL || 'ws://localhost:53840/ws'}?username=${encodeURIComponent(username)}`;
 
@@ -68,30 +67,15 @@ export default function NiuNiuPage({ user }) {
       setTimeout(() => setActiveEmojis(prev => { const n = { ...prev }; delete n[data.username]; return n; }), 3000);
     }
   });
-// ✨ 一鍵加入：攔截路由並自動重試
+  // 一鍵加入：單次發送並清除路由狀態
   useEffect(() => {
     if (location.state?.autoJoinRoomId && !roomId) {
       const targetId = location.state.autoJoinRoomId;
       const nickname = user.email.split('@')[0];
-      
-      autoJoinInterval.current = setInterval(() => {
-        joinRoom(targetId, nickname);
-      }, 300);
-
-      navigate(location.pathname, { replace: true });
+      joinRoom(targetId, nickname);
+      navigate(location.pathname, { replace: true, state: null });
     }
   }, [location.state, navigate, location.pathname, user.email, joinRoom, roomId]);
-
-  useEffect(() => {
-    if (roomId && autoJoinInterval.current) {
-      clearInterval(autoJoinInterval.current);
-      autoJoinInterval.current = null;
-    }
-  }, [roomId]);
-
-  useEffect(() => {
-    return () => { if (autoJoinInterval.current) clearInterval(autoJoinInterval.current); };
-  }, []);
 
   const handleSendEmoji = (emoji) => { sendEmoji(emoji); setShowEmojiPicker(false); };
 
@@ -119,7 +103,8 @@ export default function NiuNiuPage({ user }) {
     if (!roomData) return;
     if (roomData.status === 'playing' && lastStatus !== 'playing') {
       setLastStatus('playing'); setSelectedIndices([]); setIsNoNiu(false); setManualResult(null);
-      setTimeLeft(roomData.settings?.timeLimit || 30);
+      const limit = roomData.settings?.timeLimit || 30;
+      setTimeLeft(limit === 999 ? null : limit);
       if (me?.hand) {
         const special = evaluateHandLocal(me.hand);
         if (special) {
@@ -146,7 +131,7 @@ export default function NiuNiuPage({ user }) {
     } else if (roomData.status === 'waiting' && lastStatus !== 'waiting') {
       setLastStatus('waiting'); setMsg(isOwner ? '等待玩家加入，點擊「開始遊戲」' : '等待房主開始...'); setMsgColor('#fff'); setTimeLeft(null);
     }
-  }, [roomData?.status, me?.hand, isOwner, me, roomData?.dealer, roomData?.players, roomData?.timeLimit, lastStatus]);
+  }, [roomData, me, isOwner, lastStatus]);
 
   useEffect(() => {
     if (timeLeft === null || timeLeft <= 0 || roomData?.status !== 'playing') return;

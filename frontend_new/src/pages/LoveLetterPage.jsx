@@ -16,8 +16,7 @@ const CARD_DEFINITIONS = [
 
 export default function LoveLetterPage({ user }) {
   const navigate = useNavigate();
-  const location = useLocation(); 
-  const autoJoinInterval = useRef(null);
+  const location = useLocation();
   const username = user.email;
   
   const baseWsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:53840/ws';
@@ -47,7 +46,7 @@ export default function LoveLetterPage({ user }) {
     audio.volume = 0.3;
     return () => { 
       audio.pause(); 
-      try { audio.currentTime = 0; } catch (e) { } 
+      try { audio.currentTime = 0; } catch { /* ignore */ } 
     };
   }, []);
 
@@ -58,7 +57,7 @@ export default function LoveLetterPage({ user }) {
   };
 
   const {
-    createRoom, joinRoom, startGame, playCard, leaveRoom, sendEmoji, clearPrivateInfo, restartGame,
+    createRoom, joinRoom, startGame, playCard, leaveRoom, sendEmoji, restartGame,
     gameState: { roomId, roomData, privateInfo, baronReveal }
   } = useLoveLetterSocket(wsUrl, {
     LL_SHOW_EMOJI: (data) => {
@@ -69,30 +68,15 @@ export default function LoveLetterPage({ user }) {
     }
   });
 
-// ✨ 一鍵加入：攔截路由並自動重試
+  // 一鍵加入：單次發送並清除路由狀態
   useEffect(() => {
     if (location.state?.autoJoinRoomId && !roomId) {
       const targetId = location.state.autoJoinRoomId;
       const nickname = user.email.split('@')[0];
-      
-      autoJoinInterval.current = setInterval(() => {
-        joinRoom(targetId, nickname);
-      }, 300);
-
-      navigate(location.pathname, { replace: true });
+      joinRoom(targetId, nickname);
+      navigate(location.pathname, { replace: true, state: null });
     }
   }, [location.state, navigate, location.pathname, user.email, joinRoom, roomId]);
-
-  useEffect(() => {
-    if (roomId && autoJoinInterval.current) {
-      clearInterval(autoJoinInterval.current);
-      autoJoinInterval.current = null;
-    }
-  }, [roomId]);
-
-  useEffect(() => {
-    return () => { if (autoJoinInterval.current) clearInterval(autoJoinInterval.current); };
-  }, []);
 
 // ✨ 核心修復：暱稱翻譯與「無事發生」的邊界條件攔截
   useEffect(() => {

@@ -1,18 +1,18 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:53840';
 
-// 🎨 自訂的精美 SVG 圖標 (睜眼)
+const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:53840';
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 const EyeOpenIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '20px', height: '20px', color: '#666' }}>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '20px', height: '20px' }}>
     <path d="M2 12c0 0 5-7 10-7s10 7 10 7-5 7-10 7-10-7-10-7Z" />
     <circle cx="12" cy="12" r="3" />
   </svg>
 );
 
-// 🎨 自訂的精美 SVG 圖標 (閉眼 - 依照你提供的圖片風格)
 const EyeClosedIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '20px', height: '20px', color: '#666' }}>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '20px', height: '20px' }}>
     <path d="M3 10C8 16 16 16 21 10" />
     <path d="M12 15V19" />
     <path d="M8 14L6 17" />
@@ -22,30 +22,33 @@ const EyeClosedIcon = () => (
   </svg>
 );
 
-export function Login({ onLogin  }) {
+export function Login({ onLogin }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [emailError, setEmailError] = useState('');
   const [passwordError, setPasswordError] = useState('');
+  const [serverError, setServerError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
 
   const validateForm = () => {
     let isValid = true;
-    
-    if (!email) {
-      setEmailError('Please enter your email');
+    const trimmedEmail = email.trim();
+
+    if (!trimmedEmail) {
+      setEmailError('請輸入電子信箱 (Email)');
       isValid = false;
-    } else if (!/^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$/.test(email)) {
-      setEmailError('Invalid email format');
+    } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+      setEmailError('電子信箱格式不正確');
       isValid = false;
     }
 
     if (!password) {
-      setPasswordError('Please enter a password');
+      setPasswordError('請輸入密碼');
       isValid = false;
-    } else if (password.length < 8 || password.length > 20) {
-      setPasswordError('Password must be 8-20 characters');
+    } else if (password.length < 8 || password.length > 64) {
+      setPasswordError('密碼長度需為 8–64 個字元');
       isValid = false;
     }
 
@@ -53,155 +56,160 @@ export function Login({ onLogin  }) {
   };
 
   const handleLogin = async () => {
-    try {
-      const response = await fetch(`${apiUrl}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({email:email, password:password}),
-      });
+    const trimmedEmail = email.trim();
+    const response = await fetch(`${apiUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: trimmedEmail, password }),
+    });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || 'Login failed');
-      }
-
-      const data = await response.json();
-      if (data.success) {
-        localStorage.setItem('user', JSON.stringify({ email }));
-        onLogin({ email }); 
-        navigate('/'); 
-      }
-    } catch (error) {
-      console.error('Login error:', error);
-      alert(error.message);
+    const data = await response.json();
+    if (!response.ok || !data.success) {
+      throw new Error(data.message === 'Invalid credentials' ? '帳號或密碼錯誤，請重新確認' : (data.message || '登入失敗'));
     }
+
+    const resolvedEmail = data.username || trimmedEmail;
+    localStorage.setItem('user', JSON.stringify({ email: resolvedEmail }));
+    onLogin({ email: resolvedEmail });
+    navigate('/');
   };
 
-  const handleRegister = () => {
+  const handleRegisterRedirect = () => {
     navigate('/register', {
-      state: { prefilledEmail: email, prefilledPassword: password }
+      state: { prefilledEmail: email.trim(), prefilledPassword: password },
     });
   };
 
-  // ✨ 新增：遊客登入邏輯
   const handleGuestLogin = () => {
-    // 隨機生成一個四位數的遊客 ID
     const guestId = `Guest_${Math.floor(1000 + Math.random() * 9000)}`;
-    // 加上 isGuest: true 的標記
-    const guestUser = { email: guestId, isGuest: true }; 
-    
+    const guestUser = { email: guestId, isGuest: true };
     localStorage.setItem('user', JSON.stringify(guestUser));
-    onLogin(guestUser); 
-    navigate('/'); 
+    onLogin(guestUser);
+    navigate('/');
   };
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = async e => {
     e.preventDefault();
     setEmailError('');
     setPasswordError('');
+    setServerError('');
 
     if (!validateForm()) return;
 
+    setIsSubmitting(true);
     try {
       const checkResponse = await fetch(`${apiUrl}/api/auth/check-account`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: email.trim() }),
       });
 
       const checkData = await checkResponse.json();
+      if (!checkResponse.ok) {
+        throw new Error(checkData.message || '無法連線至伺服器');
+      }
+
       if (checkData.userExists) {
         await handleLogin();
       } else {
-        const confirmCreate = window.confirm('Account not found. Create new account?');
+        const confirmCreate = window.confirm('尚未找到此帳號，是否前往註冊新帳號？');
         if (confirmCreate) {
-          handleRegister();
+          handleRegisterRedirect();
         }
       }
     } catch (error) {
-      console.error('Error:', error);
-      alert('An error occurred');
+      setServerError(error.message || '連線發生錯誤，請稍後再試');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="mainContainer">
+    <div className="auth-page">
       <div className="background-blur" />
-      <div className="content-wrapper">
-        
-        <div className="titleContainer" style={{ textAlign: 'center' }}>
-          {/* ✨ 加上 whiteSpace: 'nowrap'，強制「"Happy Chat"」不准換行，保護那個雙引號 */}
-          <div style={{ whiteSpace: 'nowrap' }}>Welcome to "<span className="rainbow-text">Happy Chat</span>"</div>
+      <div className="auth-card">
+        <div
+          style={{
+            width: '54px',
+            height: '54px',
+            margin: '0 auto 14px',
+            borderRadius: '16px',
+            background: 'linear-gradient(135deg, #4f46e5 0%, #ec4899 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '1.65rem',
+            boxShadow: '0 8px 20px rgba(79, 70, 229, 0.3)',
+          }}
+        >
+          💬
         </div>
-        
-        <div className='name' style={{ textAlign: 'center', padding: '10px' }}>
-          <div>A peaceful place where you can enjoy chatting and having fun without any worries.</div>
-          <div>Designer：CHEN QUANWEI (Eddie)</div>
-        </div>
-        
-        {/* ✨ 將表單容器設為 flex column 並加上 gap，讓所有元素間距統一 */}
-        <form onSubmit={handleSubmit} className="inputContainer" style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '15px' }}>
-          
-          <input
-            className="inputBox"
-            type="email"
-            placeholder="Email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            style={{ width: '100%', maxWidth: '400px' }} // ✨ 強制寬度與最大寬度
-          />
-          {emailError && <div className="errorLabel" style={{ marginTop: '-10px' }}>{emailError}</div>}
 
-          {/* ✨ 密碼框外層：必須加上 width: '100%' 與 maxWidth: '400px'，才不會在手機上縮水變形 */}
-          <div style={{ position: 'relative', width: '100%', maxWidth: '400px', display: 'flex', alignItems: 'center' }}>
-            <input
-              className="inputBox"
-              type={showPassword ? "text" : "password"}
-              placeholder="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              style={{ width: '100%', paddingRight: '40px' }} 
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              style={{
-                position: 'absolute',
-                right: '10px',
-                background: 'none',
-                border: 'none',
-                cursor: 'pointer',
-                padding: '0',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}
-            >
-              {showPassword ? <EyeOpenIcon /> : <EyeClosedIcon />}
-            </button>
+        <h1 className="auth-title">
+          Welcome to <span className="rainbow-text">Happy Chat</span>
+        </h1>
+        <p className="auth-subtitle">
+          A peaceful place where you can enjoy chatting &amp; party games without any worries.
+          <br />
+          <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>Designer: CHEN QUANWEI (Eddie)</span>
+        </p>
+
+        {serverError && (
+          <div className="auth-status-banner error" style={{ marginBottom: '14px' }}>
+            <span>⚠️</span>
+            <span>{serverError}</span>
           </div>
-          {passwordError && <div className="errorLabel" style={{ marginTop: '-10px' }}>{passwordError}</div>}
+        )}
 
-          {/* ✨ 按鈕區塊優化：覆蓋原本過高的 height，讓按鈕等寬且排列整齊 */}
-          <div className="buttonContainer" style={{ width: '100%', maxWidth: '400px', height: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
-            <button type="submit" style={{ width: '100%', padding: '12px', borderRadius: '8px', fontSize: '1.1rem', fontWeight: 'bold' }}>Login</button>
-            <button type="button" onClick={() => navigate('/register')} style={{ width: '100%', padding: '12px', borderRadius: '8px', fontSize: '1.1rem', fontWeight: 'bold' }}>
-              Register
+        <form onSubmit={handleSubmit} className="auth-form" noValidate>
+          <div className="auth-field">
+            <label className="auth-label" htmlFor="login-email">電子信箱 Email</label>
+            <input
+              id="login-email"
+              className="auth-input"
+              type="email"
+              placeholder="name@example.com"
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              autoComplete="email"
+            />
+            {emailError && <div className="auth-error">{emailError}</div>}
+          </div>
+
+          <div className="auth-field">
+            <label className="auth-label" htmlFor="login-password">密碼 Password</label>
+            <div className="auth-input-wrap">
+              <input
+                id="login-password"
+                className="auth-input"
+                type={showPassword ? 'text' : 'password'}
+                placeholder="請輸入 8 位以上密碼"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                style={{ paddingRight: '42px' }}
+                autoComplete="current-password"
+              />
+              <button
+                type="button"
+                className="auth-eye-btn"
+                onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? '隱藏密碼' : '顯示密碼'}
+              >
+                {showPassword ? <EyeOpenIcon /> : <EyeClosedIcon />}
+              </button>
+            </div>
+            {passwordError && <div className="auth-error">{passwordError}</div>}
+          </div>
+
+          <div className="auth-actions">
+            <button type="submit" className="auth-btn-primary" disabled={isSubmitting}>
+              {isSubmitting ? '登入驗證中...' : '登入 Login'}
             </button>
-            
-            {/* ✨ 遊客登入按鈕統一寬度 */}
-            <button 
-              type="button" 
-              onClick={handleGuestLogin}
-              style={{
-                width: '100%', padding: '12px', background: 'rgba(255, 255, 255, 0.4)',
-                color: '#333', border: '1px solid rgba(255, 255, 255, 0.6)', borderRadius: '8px', 
-                fontWeight: 'bold', fontSize: '1.1rem', cursor: 'pointer', transition: 'background 0.2s', backdropFilter: 'blur(5px)'
-              }}
-              onMouseOver={(e) => e.target.style.background = 'rgba(255, 255, 255, 0.6)'}
-              onMouseOut={(e) => e.target.style.background = 'rgba(255, 255, 255, 0.4)'}
-            >
-              👻 Guest mode
+            <button type="button" className="auth-btn-secondary" onClick={handleRegisterRedirect}>
+              註冊新帳號 Register
+            </button>
+            <button type="button" className="auth-btn-ghost" onClick={handleGuestLogin}>
+              👻 遊客快速體驗 Guest Mode
             </button>
           </div>
         </form>

@@ -24,6 +24,15 @@ export default function Match3Page({ user }) {
     const baseWsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:53840/ws';
     const wsUrl = `${baseWsUrl}?username=${encodeURIComponent(user.email)}`;
     const { createRoom, joinRoom, leaveRoom, syncState, gameState: { roomId, roomData } } = useMatch3Socket(wsUrl);
+    const roomDataRef = useRef(roomData);
+    const syncStateRef = useRef(syncState);
+    const userEmailRef = useRef(user.email);
+
+    useEffect(() => {
+        roomDataRef.current = roomData;
+        syncStateRef.current = syncState;
+        userEmailRef.current = user.email;
+    }, [roomData, syncState, user.email]);
 
     // ✨ 音訊狀態獨立分離
     const [isBgmPlaying, setIsBgmPlaying] = useState(false);
@@ -72,26 +81,12 @@ export default function Match3Page({ user }) {
         }
     };
 
-    const autoJoinInterval = useRef(null);
     useEffect(() => {
         if (location.state?.autoJoinRoomId && !roomId) {
-            autoJoinInterval.current = setInterval(() => {
-                joinRoom(location.state.autoJoinRoomId, user.email.split('@')[0]);
-            }, 300);
-            navigate(location.pathname, { replace: true });
+            joinRoom(location.state.autoJoinRoomId, user.email.split('@')[0]);
+            navigate(location.pathname, { replace: true, state: null });
         }
     }, [location.state, navigate, location.pathname, user.email, joinRoom, roomId]);
-
-    useEffect(() => {
-        if (roomId && autoJoinInterval.current) {
-            clearInterval(autoJoinInterval.current);
-            autoJoinInterval.current = null;
-        }
-    }, [roomId]);
-
-    useEffect(() => {
-        return () => { if (autoJoinInterval.current) clearInterval(autoJoinInterval.current); };
-    }, []);
 
     const [bgImage, setBgImage] = useState(getBeachBackgroundByTime());
     useEffect(() => {
@@ -136,7 +131,7 @@ export default function Match3Page({ user }) {
         }
 
         function saveGame() {
-            syncState(board, internalScore);
+            syncStateRef.current(board, internalScore);
         }
 
         function renderBoard() {
@@ -162,8 +157,9 @@ export default function Match3Page({ user }) {
         };
 
         function initBoard() {
-            if (roomData && roomData.players) {
-                const me = roomData.players.find(p => p.name === user.email);
+            const latestRoomData = roomDataRef.current;
+            if (latestRoomData && latestRoomData.players) {
+                const me = latestRoomData.players.find(p => p.name === userEmailRef.current);
                 if (me && me.board && me.board.length > 0) {
                     board = me.board.map(row => [...row]); 
                     internalScore = me.score;

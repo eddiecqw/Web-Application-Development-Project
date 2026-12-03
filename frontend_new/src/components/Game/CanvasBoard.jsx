@@ -7,6 +7,8 @@ const CanvasBoard = forwardRef(({ isPainter, sendDraw, brushColor, brushSize }, 
   
   const isPainterRef = useRef(isPainter);
   const sendDrawRef = useRef(sendDraw);
+  const brushColorRef = useRef(brushColor);
+  const brushSizeRef = useRef(brushSize);
   const redoStack = useRef([]);
 
   useEffect(() => {
@@ -21,6 +23,8 @@ const CanvasBoard = forwardRef(({ isPainter, sendDraw, brushColor, brushSize }, 
   }, [sendDraw]);
 
   useEffect(() => {
+    brushColorRef.current = brushColor;
+    brushSizeRef.current = brushSize;
     if (fabricCanvas.current && fabricCanvas.current.freeDrawingBrush) {
       fabricCanvas.current.freeDrawingBrush.color = brushColor;
       fabricCanvas.current.freeDrawingBrush.width = parseInt(brushSize, 10);
@@ -28,13 +32,13 @@ const CanvasBoard = forwardRef(({ isPainter, sendDraw, brushColor, brushSize }, 
   }, [brushColor, brushSize]);
 
   useEffect(() => {
-    if (!wrapperRef.current) return;
+    const wrapperEl = wrapperRef.current;
+    if (!wrapperEl) return;
 
-    // 🌟 核心修復 1：徹底解決「幽靈畫布」
     // 每次掛載前，徹底清空容器，然後動態生成全新的 canvas 標籤
-    wrapperRef.current.innerHTML = ''; 
+    wrapperEl.innerHTML = '';
     const canvasEl = document.createElement('canvas');
-    wrapperRef.current.appendChild(canvasEl);
+    wrapperEl.appendChild(canvasEl);
 
     const canvas = new fabric.Canvas(canvasEl, {
       isDrawingMode: isPainterRef.current,
@@ -43,8 +47,8 @@ const CanvasBoard = forwardRef(({ isPainter, sendDraw, brushColor, brushSize }, 
       backgroundColor: '#ffffff',
     });
 
-    canvas.freeDrawingBrush.color = brushColor || '#000000';
-    canvas.freeDrawingBrush.width = parseInt(brushSize || 5, 10);
+    canvas.freeDrawingBrush.color = brushColorRef.current || '#000000';
+    canvas.freeDrawingBrush.width = parseInt(brushSizeRef.current || 5, 10);
 
     fabricCanvas.current = canvas;
 
@@ -79,9 +83,7 @@ const CanvasBoard = forwardRef(({ isPainter, sendDraw, brushColor, brushSize }, 
       canvas.dispose();
       fabricCanvas.current = null;
       // 卸載時徹底銷毀 DOM 節點，不留殘骸
-      if (wrapperRef.current) {
-        wrapperRef.current.innerHTML = '';
-      }
+      wrapperEl.innerHTML = '';
     };
   }, []); 
 
