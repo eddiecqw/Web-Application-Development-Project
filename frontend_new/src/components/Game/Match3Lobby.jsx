@@ -8,9 +8,14 @@ function getBaseApiUrl() {
     .replace('/ws', '');
 }
 
-function formatSeasonCountdown(seasonEndMs) {
-  if (!seasonEndMs) return '';
-  const diff = Math.max(0, seasonEndMs - Date.now());
+function formatSeasonCountdown(seasonRemainingMs, seasonEndMs) {
+  const diff =
+    typeof seasonRemainingMs === 'number'
+      ? Math.max(0, seasonRemainingMs)
+      : seasonEndMs
+        ? Math.max(0, seasonEndMs - Date.now())
+        : null;
+  if (diff === null) return '';
   const days = Math.floor(diff / (1000 * 60 * 60 * 24));
   const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
   return `${days} 天 ${hours} 小時後換季`;
@@ -366,9 +371,9 @@ export default function Match3Lobby({
                   🏆 上月名人堂
                 </button>
               </div>
-              {leaderboard?.seasonEndMs && (
+              {(typeof leaderboard?.seasonRemainingMs === 'number' || leaderboard?.seasonEndMs) && (
                 <span style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                  ⏳ {formatSeasonCountdown(leaderboard.seasonEndMs)}
+                  ⏳ {formatSeasonCountdown(leaderboard.seasonRemainingMs, leaderboard.seasonEndMs)}
                 </span>
               )}
             </div>

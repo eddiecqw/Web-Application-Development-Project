@@ -347,10 +347,10 @@ export default function Match3Page({ user }) {
     return () => clearInterval(t);
   }, [inviteCooldown]);
 
-  // 經典 90 秒 / 1v1 90 秒 剩餘時間計時器
+  // 經典 90 秒 / 1v1 90 秒 剩餘時間計時器（統一以本機錨點 localEndsAt 倒數，免疫跨裝置時鐘誤差）
   useEffect(() => {
-    if (activeMode === 'classic' && classicSession && !classicResult) {
-      const endMs = classicSession.startedAt + (classicSession.durationSec || 90) * 1000;
+    if (activeMode === 'classic' && classicSession?.localEndsAt && !classicResult) {
+      const endMs = classicSession.localEndsAt;
       const tick = () => {
         const rem = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
         setTimeLeft(rem);
@@ -370,9 +370,10 @@ export default function Match3Page({ user }) {
       return () => clearInterval(timer);
     }
 
-    if (activeMode === 'battle' && roomData?.status === 'playing' && roomData?.endsAt) {
+    if (activeMode === 'battle' && roomData?.status === 'playing' && roomData?.localEndsAt) {
+      const endMs = roomData.localEndsAt;
       const tick = () => {
-        const rem = Math.max(0, Math.ceil((roomData.endsAt - Date.now()) / 1000));
+        const rem = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
         setTimeLeft(rem);
       };
       tick();
@@ -383,11 +384,11 @@ export default function Match3Page({ user }) {
     if (activeMode !== 'classic' && activeMode !== 'battle') {
       setTimeLeft(null);
     }
-  }, [activeMode, classicSession, classicResult, roomData?.status, roomData?.endsAt]);
+  }, [activeMode, classicSession, classicResult, roomData?.status, roomData?.localEndsAt]);
 
-  // 1v1 對手斷線 15 秒寬限倒數
+  // 1v1 對手斷線 15 秒寬限倒數（同樣使用本機錨點 localDeadline）
   useEffect(() => {
-    const deadline = roomData?.disconnectGrace?.deadline;
+    const deadline = roomData?.disconnectGrace?.localDeadline;
     if (!deadline) {
       setGraceSecondsLeft(null);
       return;
@@ -398,7 +399,7 @@ export default function Match3Page({ user }) {
     tick();
     const timer = setInterval(tick, 250);
     return () => clearInterval(timer);
-  }, [roomData?.disconnectGrace?.deadline]);
+  }, [roomData?.disconnectGrace?.localDeadline]);
 
   // 決定是否初始化/重置棋盤引擎的唯一 Key
   const activeRunKey = useMemo(() => {

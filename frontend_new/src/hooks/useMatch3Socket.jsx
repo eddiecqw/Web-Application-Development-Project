@@ -41,11 +41,21 @@ export default function useMatch3Socket(url, eventHandlers = {}) {
           if (!type || !type.startsWith('M3_')) return;
 
           switch (type) {
-            case 'M3_CLASSIC_STARTED':
+            case 'M3_CLASSIC_STARTED': {
+              // 使用相對剩餘毫秒換算本機時間戳，完全免疫用戶端與伺服器之間的系統時鐘偏差
+              const remainingMs =
+                typeof data.remainingMs === 'number'
+                  ? data.remainingMs
+                  : (data.durationSec || 90) * 1000;
+              const enrichedSession = {
+                ...data,
+                localEndsAt: Date.now() + Math.max(0, remainingMs),
+              };
               setClassicResult(null);
-              setClassicSession(data);
-              handlersRef.current[type]?.(data);
+              setClassicSession(enrichedSession);
+              handlersRef.current[type]?.(enrichedSession);
               break;
+            }
 
             case 'M3_CLASSIC_RESULT':
               setClassicResult(data);
@@ -54,23 +64,60 @@ export default function useMatch3Socket(url, eventHandlers = {}) {
 
             case 'M3_ROOM_CREATED':
             case 'M3_ROOM_UPDATE':
-              setRoomId(data.room.id);
-              setRoomData(data.room);
-              sessionStorage.setItem('m3RoomId', data.room.id);
-              handlersRef.current[type]?.(data);
-              break;
-
             case 'M3_BATTLE_COUNTDOWN':
             case 'M3_BATTLE_START':
             case 'M3_BATTLE_OVER':
             case 'M3_OPPONENT_DISCONNECTED':
-            case 'M3_OPPONENT_RECONNECTED':
+            case 'M3_OPPONENT_RECONNECTED': {
               if (data.room) {
+                const now = Date.now();
                 setRoomId(data.room.id);
-                setRoomData(data.room);
+                setRoomData(prevRoom => {
+                  const incomingRoom = data.room;
+                  let localEndsAt = null;
+
+                  if (incomingRoom.status === 'playing') {
+                    if (typeof data.remainingMs === 'number') {
+                      localEndsAt = now + Math.max(0, data.remainingMs);
+                    } else if (typeof incomingRoom.remainingMs === 'number') {
+                      localEndsAt = now + Math.max(0, incomingRoom.remainingMs);
+                    } else if (type === 'M3_BATTLE_START') {
+                      localEndsAt = now + (data.durationSec || incomingRoom.durationSec || 90) * 1000;
+                    } else if (prevRoom?.id === incomingRoom.id && prevRoom?.localEndsAt) {
+                      localEndsAt = prevRoom.localEndsAt;
+                    } else {
+                      localEndsAt = now + (incomingRoom.durationSec || 90) * 1000;
+                    }
+                  }
+
+                  let disconnectGrace = incomingRoom.disconnectGrace || null;
+                  if (disconnectGrace) {
+                    const graceMs =
+                      typeof disconnectGrace.remainingMs === 'number'
+                        ? disconnectGrace.remainingMs
+                        : type === 'M3_OPPONENT_DISCONNECTED'
+                          ? (data.remainingMs ?? 15000)
+                          : null;
+                    const localDeadline =
+                      graceMs !== null
+                        ? now + Math.max(0, graceMs)
+                        : prevRoom?.disconnectGrace?.localDeadline || now + 15000;
+                    disconnectGrace = { ...disconnectGrace, localDeadline };
+                  }
+
+                  return {
+                    ...incomingRoom,
+                    localEndsAt,
+                    disconnectGrace,
+                  };
+                });
+                if (type === 'M3_ROOM_CREATED' || type === 'M3_ROOM_UPDATE') {
+                  sessionStorage.setItem('m3RoomId', data.room.id);
+                }
               }
               handlersRef.current[type]?.(data);
               break;
+            }
 
             case 'M3_BATTLE_INCOMING':
             case 'M3_BATTLE_ATTACK_LAND':
@@ -118,6 +165,8 @@ export default function useMatch3Socket(url, eventHandlers = {}) {
   // 經典 90 秒刷榜賽操作
   const startClassic = useCallback(
     nickname => {
+      // 清空舊對局，避免「再來一局」在伺服器回傳前讀到上一局已歸零的 localEndsAt
+      setClassicSession(null);
       setClassicResult(null);
       send('M3_START_CLASSIC', { nickname });
     },

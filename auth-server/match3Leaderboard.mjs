@@ -194,6 +194,7 @@ export async function getLeaderboardData(db, username = '') {
     monthKey,
     prevMonthKey,
     seasonEndMs,
+    seasonRemainingMs: Math.max(0, seasonEndMs - Date.now()),
     classicDurationSec: CLASSIC_DURATION_SEC,
     currentTop: rankedCurrent.slice(0, 50),
     hallOfFame,

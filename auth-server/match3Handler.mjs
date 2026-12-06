@@ -61,8 +61,16 @@ function destroyRoom(roomId) {
 
 function getPublicRoom(room) {
   if (!room) return null;
+  const now = Date.now();
   return {
     ...room,
+    remainingMs: room.status === 'playing' && room.endsAt ? Math.max(0, room.endsAt - now) : null,
+    disconnectGrace: room.disconnectGrace
+      ? {
+          ...room.disconnectGrace,
+          remainingMs: Math.max(0, room.disconnectGrace.deadline - now),
+        }
+      : null,
     players: room.players.map(p => {
       if (room.mode === 'battle') {
         const { board: _omitBoard, ...rest } = p;
@@ -181,6 +189,7 @@ function launchBattleCountdown(room, wsServer) {
       room: getPublicRoom(activeRoom),
       seed: activeRoom.seed,
       durationSec: BATTLE_DURATION_SEC,
+      remainingMs: BATTLE_DURATION_SEC * 1000,
       endsAt: activeRoom.endsAt,
     });
 
@@ -273,7 +282,7 @@ export async function handleMatch3Message(connection, type, data, wsServer, call
           JSON.stringify([
             {
               type: 'M3_CLASSIC_STARTED',
-              data: { sessionId, seed, durationSec: 90, startedAt },
+              data: { sessionId, seed, durationSec: 90, remainingMs: 90 * 1000, startedAt },
             },
           ])
         );
@@ -807,6 +816,7 @@ export function cleanupMatch3Connection(username, roomId, wsServer, classicSessi
       disconnectedUser: username,
       disconnectedNickname: player.nickname,
       deadline,
+      remainingMs: DISCONNECT_GRACE_MS,
     });
 
     rt.graceTimer = setTimeout(() => {
