@@ -210,6 +210,29 @@ export function Home({ username, onLogout }) {
 
   const [fallingEmojis, setFallingEmojis] = useState([]);
   const [activeBanner, setActiveBanner] = useState(null);
+  const [match3Champions, setMatch3Champions] = useState({ currentKing: null, hallOfFameTop3: [] });
+  const match3ChampionsRef = useRef(match3Champions);
+
+  useEffect(() => {
+    match3ChampionsRef.current = match3Champions;
+  }, [match3Champions]);
+
+  useEffect(() => {
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:53840';
+    fetch(`${apiUrl}/api/match3/champions`)
+      .then(res => res.json())
+      .then(data => {
+        if (data?.success) {
+          setMatch3Champions({
+            currentKing: data.currentKing || null,
+            hallOfFameTop3: Array.isArray(data.hallOfFameTop3) ? data.hallOfFameTop3 : [],
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore transient network errors on initial badge fetch
+      });
+  }, []);
 
   const [activeTab, setActiveTab] = useState('world');
   const activeTabRef = useRef(activeTab);
@@ -237,9 +260,10 @@ export function Home({ username, onLogout }) {
 
   const triggerEffect = useCallback(effectData => {
     if (effectData.type === 'fall') {
+      const pool = Array.isArray(effectData.emojis) && effectData.emojis.length > 0 ? effectData.emojis : [effectData.emoji];
       const newEmojis = Array.from({ length: effectData.count }).map((_, i) => ({
         id: `${Date.now()}-${i}-${Math.random()}`,
-        emoji: effectData.emoji,
+        emoji: pool[Math.floor(Math.random() * pool.length)],
         left: Math.random() * 96 + 2,
         animationDuration: 2.2 + Math.random() * 2,
         delay: Math.random() * 1.4,
@@ -392,6 +416,14 @@ export function Home({ username, onLogout }) {
         setInGameCount(statusMsg.data.inGame || 0);
       }
 
+      const championsMsg = lastJsonMessage.find(msg => msg?.type === 'MATCH3_CHAMPIONS_UPDATE');
+      if (championsMsg?.data) {
+        setMatch3Champions({
+          currentKing: championsMsg.data.currentKing || null,
+          hallOfFameTop3: Array.isArray(championsMsg.data.hallOfFameTop3) ? championsMsg.data.hallOfFameTop3 : [],
+        });
+      }
+
       const validMessages = lastJsonMessage.filter(
         msg => msg?.type === 'text' || msg?.type === 'file' || msg?.type === 'system'
       );
@@ -417,11 +449,37 @@ export function Home({ username, onLogout }) {
           }
         }
 
-        // 掃描新訊息觸發關鍵字特效
+        // 掃描新訊息觸發關鍵字特效（含消消樂月冠／名人堂升級版特效）
         newUniqueMsgs.forEach(msg => {
           if (msg.type === 'text' && typeof msg.content === 'string') {
             const isMsgGuest = /^guest_/i.test(msg.sender) || msg.isGuest;
             if (!isMsgGuest) {
+              const champs = match3ChampionsRef.current;
+              const isSenderChamp =
+                champs.currentKing?.username === msg.sender ||
+                champs.hallOfFameTop3?.some(h => h.username === msg.sender);
+
+              if (isSenderChamp && msg.content.includes('消消樂')) {
+                const senderTitle =
+                  champs.currentKing?.username === msg.sender
+                    ? '🍉👑 本月夏日瓜王 駕臨 👑🍉'
+                    : '🏆🍉 消消樂名人堂傳奇 駕臨 🍉🏆';
+                triggerEffect({
+                  type: 'banner',
+                  text: senderTitle,
+                  subText: `${msg.sender.split('@')[0]} 召喚夏日水果彩虹雨！`,
+                  bg: 'linear-gradient(90deg, transparent, rgba(5, 150, 105, 0.9), rgba(245, 158, 11, 0.9), transparent)',
+                  duration: 4000,
+                });
+                triggerEffect({
+                  type: 'fall',
+                  emojis: ['🍉', '🍍', '🌈', '👑', '✨', '🍹'],
+                  count: 45,
+                  duration: 4500,
+                });
+                return;
+              }
+
               for (const [keyword, effectPayload] of Object.entries(SPECIAL_EFFECTS)) {
                 if (msg.content.includes(keyword)) {
                   const effectsToRun = Array.isArray(effectPayload) ? effectPayload : [effectPayload];
@@ -553,6 +611,70 @@ export function Home({ username, onLogout }) {
     inputRef.current?.focus();
   };
 
+  const renderMatch3ChampionBadge = senderName => {
+    if (!senderName || senderName === 'System' || /^guest_/i.test(senderName)) return null;
+    const isCurrentKing = match3Champions.currentKing?.username === senderName;
+    const hofEntry = match3Champions.hallOfFameTop3?.find(h => h.username === senderName);
+
+    if (isCurrentKing || hofEntry?.rank === 1) {
+      return (
+        <span
+          title={isCurrentKing ? '本月夏日消消樂排行榜第 1 名' : '上月夏日消消樂名人堂冠軍'}
+          style={{
+            background: 'linear-gradient(135deg, #10b981 0%, #f59e0b 100%)',
+            color: '#ffffff',
+            padding: '1px 7px',
+            borderRadius: '999px',
+            fontSize: '0.67rem',
+            fontWeight: 800,
+            border: '1px solid rgba(253, 224, 71, 0.75)',
+            boxShadow: '0 2px 6px rgba(16, 185, 129, 0.35)',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          🍉 夏日瓜王
+        </span>
+      );
+    }
+    if (hofEntry?.rank === 2) {
+      return (
+        <span
+          title="上月夏日消消樂名人堂亞軍"
+          style={{
+            background: 'linear-gradient(135deg, #64748b 0%, #94a3b8 100%)',
+            color: '#ffffff',
+            padding: '1px 7px',
+            borderRadius: '999px',
+            fontSize: '0.67rem',
+            fontWeight: 800,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          🥈 消消樂亞軍
+        </span>
+      );
+    }
+    if (hofEntry?.rank === 3) {
+      return (
+        <span
+          title="上月夏日消消樂名人堂季軍"
+          style={{
+            background: 'linear-gradient(135deg, #b45309 0%, #d97706 100%)',
+            color: '#fffbeb',
+            padding: '1px 7px',
+            borderRadius: '999px',
+            fontSize: '0.67rem',
+            fontWeight: 800,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          🥉 消消樂季軍
+        </span>
+      );
+    }
+    return null;
+  };
+
   const renderRoleBadge = senderName => {
     if (senderName === 'System') {
       return (
@@ -678,6 +800,10 @@ export function Home({ username, onLogout }) {
     return null;
   };
 
+  const isSelfMatch3Champion =
+    match3Champions.currentKing?.username === username ||
+    match3Champions.hallOfFameTop3?.some(h => h.username === username);
+
   // 取得目前使用者可用的特效關鍵字清單
   const availableEffectChips = Object.entries(SPECIAL_EFFECTS)
     .filter(([, payload]) => {
@@ -686,10 +812,11 @@ export function Home({ username, onLogout }) {
     })
     .map(([keyword, payload]) => {
       const first = Array.isArray(payload) ? payload[0] : payload;
-      const isVip = Boolean(first.allowedUsers);
+      const isUpgradedMatch3 = keyword === '消消樂' && isSelfMatch3Champion;
+      const isVip = Boolean(first.allowedUsers) || isUpgradedMatch3;
       return {
         keyword,
-        label: first.label || `${isVip ? '👑' : '✨'} ${keyword}`,
+        label: isUpgradedMatch3 ? '👑🍉 消消樂 (瓜王升級版)' : first.label || `${isVip ? '👑' : '✨'} ${keyword}`,
         isVip,
       };
     });
@@ -753,6 +880,7 @@ export function Home({ username, onLogout }) {
             minHeight: '130px',
             padding: '16px 20px',
             background:
+              activeBanner.bg ||
               'linear-gradient(90deg, transparent, rgba(219, 39, 119, 0.88), rgba(124, 58, 237, 0.88), transparent)',
             display: 'flex',
             flexDirection: 'column',
@@ -912,6 +1040,7 @@ export function Home({ username, onLogout }) {
                   {getAvatarLabel(username)}
                 </div>
                 <span className="hc-user-name">{displaySelfName}</span>
+                {renderMatch3ChampionBadge(username)}
                 {renderRoleBadge(username)}
               </div>
 
@@ -1150,6 +1279,16 @@ export function Home({ username, onLogout }) {
                               🚀 一鍵加入
                             </button>
                           )}
+                          {!msg.gameRoomId && msg.gameType === 'match3' && (
+                            <button
+                              type="button"
+                              className="hc-sys-join-btn"
+                              style={{ background: 'linear-gradient(135deg, #10b981 0%, #f59e0b 100%)' }}
+                              onClick={() => navigate('/match3')}
+                            >
+                              🏆 挑戰月榜
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1185,12 +1324,14 @@ export function Home({ username, onLogout }) {
                             {!isOwnMessage && (
                               <>
                                 {renderRoleBadge(msg.sender)}
+                                {renderMatch3ChampionBadge(msg.sender)}
                                 <span className="hc-sender-name">{senderShort}</span>
                               </>
                             )}
                             {isOwnMessage && (
                               <>
                                 <span className="hc-sender-name">{senderShort}</span>
+                                {renderMatch3ChampionBadge(msg.sender)}
                                 {renderRoleBadge(msg.sender)}
                               </>
                             )}

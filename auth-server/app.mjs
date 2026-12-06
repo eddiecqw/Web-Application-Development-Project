@@ -4,6 +4,7 @@ import { handleNiuNiuMessage, niuniuRooms, cleanupNiuNiuConnection } from './niu
 import { handleBlackjackMessage, blackjackRooms, cleanupBlackjackConnection } from './blackjackHandler.mjs';
 import { handleLoveLetterMessage, loveletterRooms, cleanupLoveLetterConnection } from './loveletterHandler.mjs';
 import { handleMatch3Message, match3Rooms, cleanupMatch3Connection } from './match3Handler.mjs';
+import { getLeaderboardData, getMatch3Champions } from './match3Leaderboard.mjs';
 import cors from 'cors';
 import { MongoClient, ServerApiVersion } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
@@ -30,6 +31,7 @@ app.use(
       'https://web-application-development-project-rfmutz8st.vercel.app',
       /^https:\/\/web-application-development-project.*\.vercel\.app$/,
       'https://happychat-eddie.vercel.app',
+      /^https:\/\/.*\.azurewebsites\.net$/,
     ],
     methods: ['GET', 'POST'],
     allowedHeaders: ['Content-Type'],
@@ -274,15 +276,44 @@ app.get('/api/loveletter-rooms', (req, res) => {
 
 app.get('/api/match3-rooms', (req, res) => {
   try {
-    const rooms = Object.values(match3Rooms).map(room => ({
-      roomId: room.id,
-      playerCount: room.players.length,
-      status: room.status,
-      owner: room.owner,
-    }));
+    const rooms = Object.values(match3Rooms)
+      .filter(room => room.mode === 'battle' || room.mode === 'casual')
+      .map(room => {
+        const ownerPlayer = room.players.find(p => p.name === room.owner) || room.players[0];
+        return {
+          roomId: room.id,
+          mode: room.mode || 'casual',
+          playerCount: room.players.length,
+          maxPlayers: room.mode === 'battle' ? 2 : 8,
+          status: room.status,
+          owner: room.owner,
+          hostNickname: ownerPlayer?.nickname || room.owner?.split('@')[0] || '房主',
+        };
+      });
     res.json({ success: true, rooms });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false });
+  }
+});
+
+app.get('/api/match3/leaderboard', async (req, res) => {
+  try {
+    const username = typeof req.query.username === 'string' ? req.query.username.trim() : '';
+    const data = await getLeaderboardData(db, username);
+    res.json({ success: true, ...data });
+  } catch (error) {
+    console.error('❌ Fetch Match-3 leaderboard error:', error);
+    res.status(500).json({ success: false, message: 'Failed to load leaderboard' });
+  }
+});
+
+app.get('/api/match3/champions', async (req, res) => {
+  try {
+    const data = await getMatch3Champions(db);
+    res.json({ success: true, ...data });
+  } catch (error) {
+    console.error('❌ Fetch Match-3 champions error:', error);
+    res.status(500).json({ success: false, message: 'Failed to load champions' });
   }
 });
 
@@ -291,7 +322,14 @@ function broadcastSystemStatus() {
   const totalOnline = activeConns.length;
   const mapUsers = activeConns.filter(conn => conn._location).length;
   const inGameUsers = activeConns.filter(
-    conn => conn._roomId || conn._niuniuRoomId || conn._bjRoomId || conn._llRoomId || conn._match3 || conn._m3RoomId
+    conn =>
+      conn._roomId ||
+      conn._niuniuRoomId ||
+      conn._bjRoomId ||
+      conn._llRoomId ||
+      conn._match3 ||
+      conn._m3RoomId ||
+      conn._m3ClassicSessionId
   ).length;
 
   const statusMsg = JSON.stringify([
@@ -320,6 +358,18 @@ function broadcastSystemAnnouncement(content, extra = {}) {
   Object.values(connections).forEach(conn => {
     if (conn.readyState === 1) conn.send(payload);
   });
+}
+
+async function broadcastMatch3ChampionsUpdate() {
+  try {
+    const champions = await getMatch3Champions(db);
+    const payload = JSON.stringify([{ type: 'MATCH3_CHAMPIONS_UPDATE', data: champions }]);
+    Object.values(connections).forEach(conn => {
+      if (conn.readyState === 1) conn.send(payload);
+    });
+  } catch (error) {
+    console.error('❌ Failed to broadcast Match-3 champions update:', error);
+  }
 }
 
 function broadcastToRoom(roomId, message) {
@@ -437,7 +487,7 @@ function cleanupConnectionState(conn) {
     cleanupNiuNiuConnection(conn._username, conn._niuniuRoomId, wsServer);
     cleanupBlackjackConnection(conn._username, conn._bjRoomId, wsServer);
     cleanupLoveLetterConnection(conn._username, conn._llRoomId, wsServer);
-    cleanupMatch3Connection(conn._username, conn._m3RoomId, wsServer);
+    cleanupMatch3Connection(conn._username, conn._m3RoomId, wsServer, conn._m3ClassicSessionId);
   }
 
   if (conn._location) {
@@ -494,36 +544,7 @@ wsServer.on('connection', async (connection, request) => {
   connections[uuid] = connection;
   connection._username = username;
 
-  if (db && !/^guest_/i.test(username)) {
-    try {
-      const messages = await db
-        .collection('ChatMessages')
-        .find({
-          type: { $ne: 'system' },
-          sender: { $not: /^guest_/i },
-        })
-        .sort({ timestamp: -1 })
-        .limit(20)
-        .toArray();
-      if (connection.readyState === 1) {
-        connection.send(
-          JSON.stringify({
-            type: 'INITIAL_HISTORY',
-            data: messages.reverse().map(normalizeHistoryMsg),
-          })
-        );
-      }
-    } catch (error) {
-      console.error('❌ Error fetching initial history:', error);
-    }
-  } else if (connection.readyState === 1) {
-    connection.send(JSON.stringify({ type: 'INITIAL_HISTORY', data: [] }));
-  }
-
-  setTimeout(() => {
-    broadcastSystemStatus();
-  }, 100);
-
+  // 立即同步註冊 message / close 監聽器，避免在等待 MongoDB 讀取歷史紀錄期間遺失客戶端剛連線時送出的創房/加入封包！
   connection.on('message', async message => {
     let parsed;
     try {
@@ -589,19 +610,48 @@ wsServer.on('connection', async (connection, request) => {
       return;
     }
 
-    // 夏日消消樂 Match-3
+    // 夏日消消樂 Match-3（含經典 90 秒刷榜 + 1v1 攻防對決 + 休閒模式）
     if (type && type.startsWith('M3_')) {
       data.username = connection._username || data.username;
       const callbacks = {
+        getDb: () => db,
         onRoomCreated: async (newRoomId, gameName) => {
           broadcastSystemAnnouncement(`🍉 ${gameName} 房間 [${newRoomId}] 已開放，快來挑戰高分！`, {
             gameType: 'match3',
             gameRoomId: newRoomId,
           });
         },
+        onBattleInvite: async (inviteRoomId, hostNickname) => {
+          broadcastSystemAnnouncement(
+            `⚔️ 【${hostNickname}】在夏日消消樂發起了 1v1 攻防對決 [${inviteRoomId}]，誰敢來踢館？`,
+            {
+              gameType: 'match3',
+              gameRoomId: inviteRoomId,
+            }
+          );
+        },
+        onNewMonthlyChampion: async ({ nickname, score }) => {
+          const formattedScore = Number(score || 0).toLocaleString();
+          broadcastSystemAnnouncement(
+            `🏆 【${nickname}】剛剛在夏日消消樂以 ${formattedScore} 分登頂本月瓜王！快來挑戰他的紀錄！`,
+            {
+              gameType: 'match3',
+            }
+          );
+          await broadcastMatch3ChampionsUpdate();
+        },
       };
-      handleMatch3Message(connection, type, data, wsServer, callbacks);
-      if (['M3_CREATE_ROOM', 'M3_JOIN_ROOM', 'M3_LEAVE_ROOM'].includes(type)) {
+      await handleMatch3Message(connection, type, data, wsServer, callbacks);
+      if (
+        [
+          'M3_CREATE_ROOM',
+          'M3_JOIN_ROOM',
+          'M3_LEAVE_ROOM',
+          'M3_START_CLASSIC',
+          'M3_SUBMIT_CLASSIC',
+          'M3_ABORT_CLASSIC',
+        ].includes(type)
+      ) {
         setTimeout(broadcastSystemStatus, 50);
       }
       return;
@@ -952,6 +1002,37 @@ wsServer.on('connection', async (connection, request) => {
     }
     broadcastSystemStatus();
   });
+
+  // 在註冊完 message/close 監聽器後，才非同步讀取歷史訊息，避免阻擋首波遊戲封包
+  if (db && !/^guest_/i.test(username)) {
+    try {
+      const messages = await db
+        .collection('ChatMessages')
+        .find({
+          type: { $ne: 'system' },
+          sender: { $not: /^guest_/i },
+        })
+        .sort({ timestamp: -1 })
+        .limit(20)
+        .toArray();
+      if (connection.readyState === 1) {
+        connection.send(
+          JSON.stringify({
+            type: 'INITIAL_HISTORY',
+            data: messages.reverse().map(normalizeHistoryMsg),
+          })
+        );
+      }
+    } catch (error) {
+      console.error('❌ Error fetching initial history:', error);
+    }
+  } else if (connection.readyState === 1) {
+    connection.send(JSON.stringify({ type: 'INITIAL_HISTORY', data: [] }));
+  }
+
+  setTimeout(() => {
+    broadcastSystemStatus();
+  }, 100);
 });
 
 server.listen(PORT, '0.0.0.0', () => {
