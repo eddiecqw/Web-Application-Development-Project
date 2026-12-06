@@ -24,8 +24,6 @@ export default function Match3Lobby({
   username,
   nickname,
   onNicknameChange,
-  connectionState = 'open',
-  onReconnect,
 }) {
   const [activeModeTab, setActiveModeTab] = useState('classic'); // 'classic' | 'battle' | 'casual'
   const [boardTab, setBoardTab] = useState('current'); // 'current' | 'hallOfFame'
@@ -35,7 +33,6 @@ export default function Match3Lobby({
   const [availableRooms, setAvailableRooms] = useState([]);
   const [leaderboard, setLeaderboard] = useState(null);
   const [isLoadingBoard, setIsLoadingBoard] = useState(true);
-  const [backendOutdated, setBackendOutdated] = useState(false);
 
   const isGuest = /^guest_/i.test(username || '');
   const cleanNickname = nickname.trim() || username?.split('@')[0] || '玩家';
@@ -57,13 +54,8 @@ export default function Match3Lobby({
       const response = await fetch(
         `${baseUrl}/api/match3/leaderboard?username=${encodeURIComponent(username || '')}`
       );
-      if (response.status === 404) {
-        setBackendOutdated(true);
-        return;
-      }
       const data = await response.json();
       if (data.success) {
-        setBackendOutdated(false);
         setLeaderboard(data);
       }
     } catch {
@@ -176,54 +168,6 @@ export default function Match3Lobby({
           🔄 刷新
         </button>
       </div>
-
-      {/* 連線狀態與後端版本提示 */}
-      {(connectionState !== 'open' || backendOutdated) && (
-        <div
-          style={{
-            marginBottom: '10px',
-            padding: '7px 11px',
-            borderRadius: '11px',
-            fontSize: '0.75rem',
-            fontWeight: 700,
-            textAlign: 'left',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-            background: connectionState === 'closed' ? '#fef2f2' : '#fffbeb',
-            color: connectionState === 'closed' ? '#b91c1c' : '#92400e',
-            border: `1px solid ${connectionState === 'closed' ? '#fecaca' : '#fde68a'}`,
-          }}
-        >
-          <span>
-            {connectionState === 'connecting'
-              ? '🟡 正在連線至遊戲伺服器（雲端喚醒約需數秒）...'
-              : connectionState === 'closed'
-                ? '🔴 與遊戲伺服器連線中斷，正在嘗試重連...'
-                : '⚠️ 偵測到遠端後端尚未部署新版 Match-3 服務，請推送更新 auth-server 以啟用月榜與 1v1 攻防！'}
-          </span>
-          {connectionState === 'closed' && onReconnect && (
-            <button
-              type="button"
-              onClick={onReconnect}
-              style={{
-                padding: '3px 9px',
-                borderRadius: '8px',
-                border: 'none',
-                background: '#dc2626',
-                color: '#fff',
-                fontWeight: 800,
-                fontSize: '0.72rem',
-                whiteSpace: 'nowrap',
-                cursor: 'pointer',
-              }}
-            >
-              立即重連
-            </button>
-          )}
-        </div>
-      )}
 
       {/* 暱稱設定列 */}
       <div
@@ -749,7 +693,7 @@ export default function Match3Lobby({
                     >
                       <div>
                         <div style={{ fontWeight: 800, color: '#be123c', fontSize: '0.9rem' }}>
-                          ⚔️ {room.hostNickname || room.owner?.split('@')[0] || '房主'} 的對決房 [{room.roomId}]
+                          ⚔️ {room.hostNickname} 的對決房 [{room.roomId}]
                         </div>
                         <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
                           人數 {room.playerCount}/2 · {canJoin ? '等待挑戰者' : '激戰進行中'}
@@ -852,7 +796,7 @@ export default function Match3Lobby({
                   >
                     <div>
                       <div style={{ fontWeight: 800, color: '#0284c7', fontSize: '0.88rem' }}>
-                        房號 {room.roomId} · {room.hostNickname || room.owner?.split('@')[0] || '房主'}
+                        房號 {room.roomId} · {room.hostNickname}
                       </div>
                       <div style={{ fontSize: '0.74rem', color: '#64748b' }}>👥 {room.playerCount} 人在線</div>
                     </div>

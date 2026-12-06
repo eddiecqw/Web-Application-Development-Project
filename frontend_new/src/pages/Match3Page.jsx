@@ -103,8 +103,6 @@ export default function Match3Page({ user }) {
   const wsUrl = `${baseWsUrl}?username=${encodeURIComponent(user.email)}`;
 
   const {
-    connectionState,
-    reconnect,
     startClassic,
     submitClassic,
     abortClassic,
@@ -122,9 +120,6 @@ export default function Match3Page({ user }) {
     syncCasualState,
     gameState: { roomId, roomData, classicSession, classicResult },
   } = useMatch3Socket(wsUrl, {
-    M3_LEGACY_BACKEND_NOTICE: msg => {
-      showToastBanner(msg, 'warning', 5500);
-    },
     M3_CLASSIC_STARTED: data => {
       classicSubmittedRef.current = false;
       setScore(0);
@@ -227,11 +222,11 @@ export default function Match3Page({ user }) {
 
   const activeMode = classicSession
     ? 'classic'
-    : roomId && roomData
-      ? roomData.mode === 'battle'
-        ? 'battle'
-        : 'casual'
-      : 'lobby';
+    : roomId && roomData?.mode === 'battle'
+      ? 'battle'
+      : roomId && roomData?.mode === 'casual'
+        ? 'casual'
+        : 'lobby';
 
   const isInputAllowed =
     (activeMode === 'classic' && !classicResult && (timeLeft === null || timeLeft > 0)) ||
@@ -943,8 +938,6 @@ export default function Match3Page({ user }) {
           username={user.email}
           nickname={nickname}
           onNicknameChange={setNickname}
-          connectionState={connectionState}
-          onReconnect={reconnect}
         />
       </div>
     );

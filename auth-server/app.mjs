@@ -31,7 +31,6 @@ app.use(
       'https://web-application-development-project-rfmutz8st.vercel.app',
       /^https:\/\/web-application-development-project.*\.vercel\.app$/,
       'https://happychat-eddie.vercel.app',
-      /^https:\/\/.*\.azurewebsites\.net$/,
     ],
     methods: ['GET', 'POST'],
     allowedHeaders: ['Content-Type'],
@@ -544,7 +543,36 @@ wsServer.on('connection', async (connection, request) => {
   connections[uuid] = connection;
   connection._username = username;
 
-  // 立即同步註冊 message / close 監聽器，避免在等待 MongoDB 讀取歷史紀錄期間遺失客戶端剛連線時送出的創房/加入封包！
+  if (db && !/^guest_/i.test(username)) {
+    try {
+      const messages = await db
+        .collection('ChatMessages')
+        .find({
+          type: { $ne: 'system' },
+          sender: { $not: /^guest_/i },
+        })
+        .sort({ timestamp: -1 })
+        .limit(20)
+        .toArray();
+      if (connection.readyState === 1) {
+        connection.send(
+          JSON.stringify({
+            type: 'INITIAL_HISTORY',
+            data: messages.reverse().map(normalizeHistoryMsg),
+          })
+        );
+      }
+    } catch (error) {
+      console.error('❌ Error fetching initial history:', error);
+    }
+  } else if (connection.readyState === 1) {
+    connection.send(JSON.stringify({ type: 'INITIAL_HISTORY', data: [] }));
+  }
+
+  setTimeout(() => {
+    broadcastSystemStatus();
+  }, 100);
+
   connection.on('message', async message => {
     let parsed;
     try {
@@ -1002,37 +1030,6 @@ wsServer.on('connection', async (connection, request) => {
     }
     broadcastSystemStatus();
   });
-
-  // 在註冊完 message/close 監聽器後，才非同步讀取歷史訊息，避免阻擋首波遊戲封包
-  if (db && !/^guest_/i.test(username)) {
-    try {
-      const messages = await db
-        .collection('ChatMessages')
-        .find({
-          type: { $ne: 'system' },
-          sender: { $not: /^guest_/i },
-        })
-        .sort({ timestamp: -1 })
-        .limit(20)
-        .toArray();
-      if (connection.readyState === 1) {
-        connection.send(
-          JSON.stringify({
-            type: 'INITIAL_HISTORY',
-            data: messages.reverse().map(normalizeHistoryMsg),
-          })
-        );
-      }
-    } catch (error) {
-      console.error('❌ Error fetching initial history:', error);
-    }
-  } else if (connection.readyState === 1) {
-    connection.send(JSON.stringify({ type: 'INITIAL_HISTORY', data: [] }));
-  }
-
-  setTimeout(() => {
-    broadcastSystemStatus();
-  }, 100);
 });
 
 server.listen(PORT, '0.0.0.0', () => {
