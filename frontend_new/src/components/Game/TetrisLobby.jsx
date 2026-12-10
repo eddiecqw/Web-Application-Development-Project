@@ -20,6 +20,8 @@ const TARGET_STRATEGIES = [
 export default function TetrisLobby({
   username,
   isConnected,
+  muted = false,
+  onToggleMute,
   onCreateRoom,
   onJoinRoom,
   onStartSprint,
@@ -159,22 +161,42 @@ export default function TetrisLobby({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          style={{
-            background: 'rgba(30, 41, 59, 0.85)',
-            border: '1px solid rgba(6, 182, 212, 0.45)',
-            color: '#67e8f9',
-            padding: '7px 13px',
-            borderRadius: '12px',
-            fontWeight: 700,
-            fontSize: '0.84rem',
-            cursor: 'pointer',
-          }}
-        >
-          ⚙️ 手感設定
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {onToggleMute && (
+            <button
+              type="button"
+              onClick={onToggleMute}
+              title={muted ? '解除靜音' : '全部靜音'}
+              style={{
+                background: 'rgba(30, 41, 59, 0.85)',
+                border: '1px solid rgba(148, 163, 184, 0.3)',
+                color: '#e2e8f0',
+                padding: '7px 11px',
+                borderRadius: '12px',
+                fontSize: '0.88rem',
+                cursor: 'pointer',
+              }}
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            style={{
+              background: 'rgba(30, 41, 59, 0.85)',
+              border: '1px solid rgba(6, 182, 212, 0.45)',
+              color: '#67e8f9',
+              padding: '7px 13px',
+              borderRadius: '12px',
+              fontWeight: 700,
+              fontSize: '0.84rem',
+              cursor: 'pointer',
+            }}
+          >
+            ⚙️ 手感設定
+          </button>
+        </div>
       </div>
 
       {/* Main Mode Tabs */}

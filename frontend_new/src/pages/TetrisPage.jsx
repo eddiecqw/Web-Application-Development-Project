@@ -75,9 +75,35 @@ export default function TetrisPage({ user }) {
 
   // Audio & Controls Settings
   const [muted, setMuted] = useState(() => tetrisAudio.isMuted());
+  const [bgmMuted, setBgmMuted] = useState(() => tetrisAudio.isBgmMuted());
+  const [sfxMuted, setSfxMuted] = useState(() => tetrisAudio.isSfxMuted());
+  const [bgmVolume, setBgmVolume] = useState(() => tetrisAudio.getBgmVolume());
   const [controls, setControls] = useState(loadControlPrefs);
   const controlsRef = useRef(controls);
   const [showSettings, setShowSettings] = useState(false);
+
+  // Dual-Track BGM Hysteresis State Refs
+  const bgmTrackRef = useRef('main');
+  const marginActiveRef = useRef(false);
+
+  // Hysteresis BGM Evaluator:
+  // -> 'intense' when Margin Time OR 40L last 10 lines OR stackHeight >= 15
+  // -> back to 'main' ONLY when !Margin Time AND !40L last 10 lines AND stackHeight <= 11
+  const evaluateActiveBgm = useCallback(
+    ({ stackHeight = 0, isMarginTime = false, isSprintFinal10 = false }) => {
+      const shouldEnterIntense = isMarginTime || isSprintFinal10 || stackHeight >= 15;
+      const shouldReturnMain = !isMarginTime && !isSprintFinal10 && stackHeight <= 11;
+
+      if (bgmTrackRef.current !== 'intense' && shouldEnterIntense) {
+        bgmTrackRef.current = 'intense';
+        tetrisAudio.switchBgm('intense', { mode: 'battle' });
+      } else if (bgmTrackRef.current === 'intense' && shouldReturnMain) {
+        bgmTrackRef.current = 'main';
+        tetrisAudio.switchBgm('main', { mode: 'battle' });
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     controlsRef.current = controls;
@@ -257,10 +283,13 @@ export default function TetrisPage({ user }) {
       clearCountdownTimers();
       isPlayingRef.current = false;
       modeTypeRef.current = 'multiplayer';
+      marginActiveRef.current = false;
+      bgmTrackRef.current = 'main';
       setEliminatedSpectating(false);
       setMarginBanner(null);
       setIncomingAlert(null);
       resetInputState();
+      tetrisAudio.playBgm('main', { mode: 'ambient', fadeMs: 350 });
 
       const seed = data.seed || Date.now();
       const level = data.startLevel || 5;
@@ -298,6 +327,8 @@ export default function TetrisPage({ user }) {
       engineRef.current.startedAt = performance.now();
       isPlayingRef.current = true;
       modeTypeRef.current = 'multiplayer';
+      bgmTrackRef.current = 'main';
+      tetrisAudio.playBgm('main', { mode: 'battle', fadeMs: 500 });
       syncHudFromEngine();
     },
 
@@ -341,6 +372,7 @@ export default function TetrisPage({ user }) {
     },
 
     TETRIS_MARGIN_TIME: data => {
+      marginActiveRef.current = true;
       tetrisAudio.playGarbageWarn(true);
       if (data.type === 'overload') {
         setMarginBanner('🔥 OVERLOAD 超載時間！所有攻擊強制 +2 行！');
@@ -361,13 +393,22 @@ export default function TetrisPage({ user }) {
           }
         }
       }
+      if (isPlayingRef.current) {
+        evaluateActiveBgm({
+          stackHeight: computeStackHeight(engineRef.current.grid),
+          isMarginTime: true,
+          isSprintFinal10: false,
+        });
+      }
     },
 
     TETRIS_ROUND_RESULT: data => {
       clearCountdownTimers();
       setCountdownText(null);
       isPlayingRef.current = false;
+      marginActiveRef.current = false;
       resetInputState();
+      tetrisAudio.stopBgm({ fadeMs: 320 });
       const won = data.winner === username;
       tetrisAudio.playResult(won);
     },
@@ -420,6 +461,7 @@ export default function TetrisPage({ user }) {
     isPlayingRef.current = false;
     resetInputState();
     setSprintStatus(false);
+    tetrisAudio.stopBgm({ fadeMs: 320 });
 
     const eng = engineRef.current;
     const timeMs = Math.max(1, Math.round((eng.finishedAt || performance.now()) - eng.startedAt));
@@ -561,11 +603,13 @@ export default function TetrisPage({ user }) {
 
       syncHudFromEngine();
 
-      // 3. Mode-Specific Post-Lock Actions
+      // 3. Mode-Specific Post-Lock Actions & Hysteresis BGM Evaluation
+      const currentStackHeight = computeStackHeight(eng.grid);
+
       if (modeTypeRef.current === 'multiplayer') {
         syncState({
           board: serializeVisibleBoard(eng.grid),
-          stackHeight: computeStackHeight(eng.grid),
+          stackHeight: currentStackHeight,
           stats: eng.stats,
         });
 
@@ -588,6 +632,12 @@ export default function TetrisPage({ user }) {
           setTimeout(() => {
             setEliminatedSpectating(true);
           }, 500);
+        } else {
+          evaluateActiveBgm({
+            stackHeight: currentStackHeight,
+            isMarginTime: marginActiveRef.current,
+            isSprintFinal10: false,
+          });
         }
       } else if (modeTypeRef.current === 'sprint') {
         if (lockEvent.sprintCompleted) {
@@ -596,6 +646,7 @@ export default function TetrisPage({ user }) {
           isPlayingRef.current = false;
           resetInputState();
           setSprintStatus(false);
+          tetrisAudio.stopBgm({ fadeMs: 320 });
           tetrisAudio.playResult(false);
           setSprintResult({
             completed: false,
@@ -605,6 +656,13 @@ export default function TetrisPage({ user }) {
             lpm: 0,
             apm: 0,
             maxCombo: eng.stats.maxCombo,
+          });
+        } else {
+          const remainingLines = Math.max(0, 40 - eng.stats.lines);
+          evaluateActiveBgm({
+            stackHeight: currentStackHeight,
+            isMarginTime: false,
+            isSprintFinal10: remainingLines <= 10,
           });
         }
       }
@@ -618,6 +676,7 @@ export default function TetrisPage({ user }) {
       resetInputState,
       finishSprintChallenge,
       setSprintStatus,
+      evaluateActiveBgm,
     ]
   );
 
@@ -633,8 +692,11 @@ export default function TetrisPage({ user }) {
       isPlayingRef.current = false;
       modeTypeRef.current = 'sprint';
       sprintCountdownActiveRef.current = true;
+      bgmTrackRef.current = 'main';
       resetInputState();
       setSprintStatus(true);
+      tetrisAudio.unlockAudio();
+      tetrisAudio.playBgm('main', { mode: 'ambient', fadeMs: 300, reset: true });
 
       engineRef.current.reset({
         seed: (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0,
@@ -660,6 +722,8 @@ export default function TetrisPage({ user }) {
         sprintCountdownActiveRef.current = false;
         engineRef.current.startedAt = performance.now();
         isPlayingRef.current = true;
+        bgmTrackRef.current = 'main';
+        tetrisAudio.playBgm('main', { mode: 'battle', fadeMs: 500 });
       }, 2400);
       const t4 = setTimeout(() => {
         setCountdownText(null);
@@ -675,11 +739,29 @@ export default function TetrisPage({ user }) {
     sprintCountdownActiveRef.current = false;
     modeTypeRef.current = 'idle';
     resetInputState();
+    tetrisAudio.stopBgm({ immediate: true });
     setSprintStatus(false);
     setSprintActive(false);
     setSprintResult(null);
     setCountdownText(null);
   }, [clearCountdownTimers, resetInputState, setSprintStatus]);
+
+  const handleLeaveRoom = useCallback(() => {
+    clearCountdownTimers();
+    isPlayingRef.current = false;
+    modeTypeRef.current = 'idle';
+    marginActiveRef.current = false;
+    resetInputState();
+    tetrisAudio.stopBgm({ immediate: true });
+    leaveRoom();
+  }, [clearCountdownTimers, resetInputState, leaveRoom]);
+
+  const handleBackToChat = useCallback(() => {
+    clearCountdownTimers();
+    isPlayingRef.current = false;
+    tetrisAudio.stopBgm({ immediate: true });
+    navigate('/');
+  }, [clearCountdownTimers, navigate]);
 
   // 60fps Master Game Physics + DAS/ARR Loop
   useEffect(() => {
@@ -749,6 +831,7 @@ export default function TetrisPage({ user }) {
 
   // Direct Player Actions (shared by PC Keyboard & Mobile Virtual Gamepad)
   const pressDirection = useCallback(dir => {
+    tetrisAudio.unlockAudio();
     const inp = inputRef.current;
     if (dir === -1) inp.leftHeld = true;
     if (dir === 1) inp.rightHeld = true;
@@ -782,6 +865,7 @@ export default function TetrisPage({ user }) {
   }, []);
 
   const triggerRotate = useCallback(dir => {
+    tetrisAudio.unlockAudio();
     if (!isPlayingRef.current) return;
     const eng = engineRef.current;
     if (eng.rotate(dir)) {
@@ -791,6 +875,7 @@ export default function TetrisPage({ user }) {
   }, []);
 
   const triggerHardDrop = useCallback(() => {
+    tetrisAudio.unlockAudio();
     if (!isPlayingRef.current) return;
     const lockEvent = engineRef.current.hardDrop(performance.now());
     if (lockEvent) {
@@ -799,6 +884,7 @@ export default function TetrisPage({ user }) {
   }, [handlePieceLocked]);
 
   const triggerHold = useCallback(() => {
+    tetrisAudio.unlockAudio();
     if (!isPlayingRef.current) return;
     if (engineRef.current.hold()) {
       tetrisAudio.playHold();
@@ -834,6 +920,7 @@ export default function TetrisPage({ user }) {
       if (showSettings) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      tetrisAudio.unlockAudio();
 
       const inBattleOrSprint = sprintActive || (roomData && roomData.status !== 'waiting');
       if (!inBattleOrSprint) return;
@@ -923,10 +1010,11 @@ export default function TetrisPage({ user }) {
     resetInputState,
   ]);
 
-  // Cleanup timers on unmount
+  // Cleanup timers and immediately stop/reset all BGM tracks on unmount (zero leak to ChatRoom)
   useEffect(() => {
     return () => {
       clearCountdownTimers();
+      tetrisAudio.stopBgm({ immediate: true });
     };
   }, [clearCountdownTimers]);
 
@@ -1001,9 +1089,44 @@ export default function TetrisPage({ user }) {
   const handleToggleMute = () => {
     const next = tetrisAudio.toggleMute();
     setMuted(next);
+    setBgmMuted(tetrisAudio.isBgmMuted());
+    setSfxMuted(tetrisAudio.isSfxMuted());
+    if (!next) tetrisAudio.unlockAudio();
+  };
+
+  const handleToggleBgmMute = () => {
+    if (muted) {
+      tetrisAudio.setMuted(false);
+      setMuted(false);
+    }
+    const next = tetrisAudio.setBgmMuted(!bgmMuted);
+    setBgmMuted(next);
+    if (!next) tetrisAudio.unlockAudio();
+  };
+
+  const handleToggleSfxMute = () => {
+    if (muted) {
+      tetrisAudio.setMuted(false);
+      setMuted(false);
+    }
+    const next = tetrisAudio.setSfxMuted(!sfxMuted);
+    setSfxMuted(next);
+  };
+
+  const handleBgmVolumeChange = val => {
+    const nextVol = tetrisAudio.setBgmVolume(val);
+    setBgmVolume(nextVol);
+    if (nextVol > 0 && (muted || bgmMuted)) {
+      tetrisAudio.setMuted(false);
+      tetrisAudio.setBgmMuted(false);
+      setMuted(false);
+      setBgmMuted(false);
+    }
+    tetrisAudio.unlockAudio();
   };
 
   const handleGuestRegister = () => {
+    tetrisAudio.stopBgm({ immediate: true });
     leaveRoom();
     localStorage.removeItem('user');
     window.location.href = '/register';
@@ -1023,6 +1146,59 @@ export default function TetrisPage({ user }) {
 
   const isInActivePlayView =
     sprintActive || (roomData && roomData.status !== 'waiting' && !isSpectatingBattle);
+
+  // Ambient Lobby / Waiting Room BGM (0.15 gentle volume) & Settlement Stop Guard
+  useEffect(() => {
+    const inTetrisLobby = !roomId && !sprintActive && !sprintResult;
+    const inWaitingRoom = Boolean(roomId && roomData?.status === 'waiting' && !roundResult);
+
+    if (inTetrisLobby || inWaitingRoom) {
+      bgmTrackRef.current = 'main';
+      marginActiveRef.current = false;
+      tetrisAudio.playBgm('main', { mode: 'ambient', fadeMs: 450 });
+    } else if (
+      roomData?.status === 'round_over' ||
+      roomData?.status === 'match_over' ||
+      Boolean(roundResult) ||
+      Boolean(sprintResult)
+    ) {
+      tetrisAudio.stopBgm({ fadeMs: 320 });
+    }
+  }, [roomId, roomData?.status, sprintActive, roundResult, sprintResult]);
+
+  // Spectator Live Dynamic BGM Sync (tracks highest field danger stackHeight & Margin Time)
+  useEffect(() => {
+    if (!isSpectatingBattle || roomData?.status !== 'playing' || roundResult) return;
+
+    const isMargin = Boolean(
+      roomData.marginOverloadActive || (roomData.bedrockLines || 0) > 0 || marginActiveRef.current
+    );
+    const aliveStacks = (roomData.players || [])
+      .filter(p => p.alive)
+      .map(p => opponentBoards[p.username]?.stackHeight ?? p.stackHeight ?? 0);
+    const maxFieldStack = aliveStacks.length > 0 ? Math.max(...aliveStacks) : 0;
+
+    if (tetrisAudio.getCurrentBgmTrack() === null || tetrisAudio.bgmMode !== 'battle') {
+      tetrisAudio.playBgm(bgmTrackRef.current, { mode: 'battle', fadeMs: 450 });
+    }
+
+    evaluateActiveBgm({
+      stackHeight: maxFieldStack,
+      isMarginTime: isMargin,
+      isSprintFinal10: false,
+    });
+  }, [
+    isSpectatingBattle,
+    roomData?.status,
+    roomData?.marginOverloadActive,
+    roomData?.bedrockLines,
+    roomData?.players,
+    opponentBoards,
+    roundResult,
+    evaluateActiveBgm,
+  ]);
+
+  const isAnyMutedAll = muted || (bgmMuted && sfxMuted);
 
   // =========================================================================
   // RENDER HELPERS: Modals & Overlays
@@ -1111,24 +1287,70 @@ export default function TetrisPage({ user }) {
             />
           </div>
 
-          {/* Sound Toggle */}
-          <label
+          {/* BGM Toggle & Volume Slider */}
+          <div
             style={{
+              background: 'rgba(9, 13, 22, 0.55)',
+              border: '1px solid rgba(6, 182, 212, 0.22)',
+              borderRadius: '14px',
+              padding: '12px',
               display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: '0.86rem',
-              cursor: 'pointer',
+              flexDirection: 'column',
+              gap: '10px',
             }}
           >
-            <span>🔊 Web Audio 合成音效</span>
-            <input
-              type="checkbox"
-              checked={!muted}
-              onChange={handleToggleMute}
-              style={{ width: '18px', height: '18px', accentColor: '#06b6d4' }}
-            />
-          </label>
+            <label
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '0.86rem',
+                cursor: 'pointer',
+              }}
+            >
+              <span>🎵 雙軌動態背景音樂 (BGM)</span>
+              <input
+                type="checkbox"
+                checked={!muted && !bgmMuted}
+                onChange={handleToggleBgmMute}
+                style={{ width: '18px', height: '18px', accentColor: '#06b6d4' }}
+              />
+            </label>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '4px', color: '#cbd5e1' }}>
+                <span>🎚️ BGM 混音音量</span>
+                <strong style={{ color: '#67e8f9' }}>{Math.round(bgmVolume * 100)}%</strong>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.05}
+                value={muted || bgmMuted ? 0 : bgmVolume}
+                onChange={e => handleBgmVolumeChange(Number(e.target.value))}
+                style={{ width: '100%', accentColor: '#06b6d4' }}
+              />
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '0.86rem',
+                cursor: 'pointer',
+              }}
+            >
+              <span>🔊 Web Audio 合成音效 (SFX)</span>
+              <input
+                type="checkbox"
+                checked={!muted && !sfxMuted}
+                onChange={handleToggleSfxMute}
+                style={{ width: '18px', height: '18px', accentColor: '#06b6d4' }}
+              />
+            </label>
+          </div>
 
           {/* Experimental Swipe Toggle */}
           <label
@@ -1396,7 +1618,7 @@ export default function TetrisPage({ user }) {
               </button>
               <button
                 type="button"
-                onClick={leaveRoom}
+                onClick={handleLeaveRoom}
                 style={{
                   flex: 1,
                   padding: '12px',
@@ -1783,7 +2005,7 @@ export default function TetrisPage({ user }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <button
               type="button"
-              onClick={leaveRoom}
+              onClick={handleLeaveRoom}
               style={{
                 background: 'rgba(30, 41, 59, 0.85)',
                 border: '1px solid rgba(148, 163, 184, 0.3)',
@@ -1836,7 +2058,7 @@ export default function TetrisPage({ user }) {
                 cursor: 'pointer',
               }}
             >
-              {muted ? '🔇' : '🔊'}
+              {isAnyMutedAll ? '🔇' : '🔊'}
             </button>
             <button
               type="button"
@@ -2014,7 +2236,10 @@ export default function TetrisPage({ user }) {
           {myPlayer && !isOwner && (
             <button
               type="button"
-              onClick={toggleReady}
+              onClick={() => {
+                tetrisAudio.unlockAudio();
+                toggleReady();
+              }}
               style={{
                 flex: 1,
                 minWidth: '150px',
@@ -2038,7 +2263,10 @@ export default function TetrisPage({ user }) {
             <button
               type="button"
               disabled={!allReady}
-              onClick={startGame}
+              onClick={() => {
+                tetrisAudio.unlockAudio();
+                startGame();
+              }}
               style={{
                 flex: 1.2,
                 minWidth: '175px',
@@ -2137,7 +2365,7 @@ export default function TetrisPage({ user }) {
             )}
             <button
               type="button"
-              onClick={leaveRoom}
+              onClick={handleLeaveRoom}
               style={{
                 padding: '6px 12px',
                 borderRadius: '10px',
@@ -2226,7 +2454,7 @@ export default function TetrisPage({ user }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <button
               type="button"
-              onClick={sprintActive ? exitSprintToLobby : leaveRoom}
+              onClick={sprintActive ? exitSprintToLobby : handleLeaveRoom}
               style={{
                 background: 'rgba(15, 23, 42, 0.85)',
                 border: '1px solid rgba(148, 163, 184, 0.3)',
@@ -2297,7 +2525,7 @@ export default function TetrisPage({ user }) {
                 cursor: 'pointer',
               }}
             >
-              {muted ? '🔇' : '🔊'}
+              {isAnyMutedAll ? '🔇' : '🔊'}
             </button>
             <button
               type="button"
@@ -2705,7 +2933,7 @@ export default function TetrisPage({ user }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
               <button
                 type="button"
-                onClick={sprintActive ? exitSprintToLobby : leaveRoom}
+                onClick={sprintActive ? exitSprintToLobby : handleLeaveRoom}
                 style={{
                   background: 'rgba(30, 41, 59, 0.9)',
                   border: '1px solid rgba(148,163,184,0.3)',
@@ -2730,7 +2958,7 @@ export default function TetrisPage({ user }) {
                   fontSize: '0.68rem',
                 }}
               >
-                {muted ? '🔇' : '🔊'}
+                {isAnyMutedAll ? '🔇' : '🔊'}
               </button>
               <button
                 type="button"
@@ -3237,11 +3465,19 @@ export default function TetrisPage({ user }) {
         <TetrisLobby
           username={username}
           isConnected={isConnected}
-          onCreateRoom={createRoom}
-          onJoinRoom={joinRoom}
+          muted={isAnyMutedAll}
+          onToggleMute={handleToggleMute}
+          onCreateRoom={opts => {
+            tetrisAudio.unlockAudio();
+            createRoom(opts);
+          }}
+          onJoinRoom={id => {
+            tetrisAudio.unlockAudio();
+            joinRoom(id);
+          }}
           onStartSprint={startSprintGame}
           onOpenSettings={() => setShowSettings(true)}
-          onBackToChat={() => navigate('/')}
+          onBackToChat={handleBackToChat}
           onRegisterUpgrade={handleGuestRegister}
         />
       )}
