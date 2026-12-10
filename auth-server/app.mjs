@@ -5,6 +5,7 @@ import { handleBlackjackMessage, blackjackRooms, cleanupBlackjackConnection } fr
 import { handleLoveLetterMessage, loveletterRooms, cleanupLoveLetterConnection } from './loveletterHandler.mjs';
 import { handleMatch3Message, match3Rooms, cleanupMatch3Connection } from './match3Handler.mjs';
 import { getLeaderboardData, getMatch3Champions } from './match3Leaderboard.mjs';
+import { handleTetrisMessage, tetrisRooms, cleanupTetrisConnection, registerTetrisRoutes } from './tetrisHandler.mjs';
 import cors from 'cors';
 import { MongoClient, ServerApiVersion } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
@@ -328,7 +329,9 @@ function broadcastSystemStatus() {
       conn._llRoomId ||
       conn._match3 ||
       conn._m3RoomId ||
-      conn._m3ClassicSessionId
+      conn._m3ClassicSessionId ||
+      conn._tetrisRoomId ||
+      conn._tetrisSprintActive
   ).length;
 
   const statusMsg = JSON.stringify([
@@ -358,6 +361,8 @@ function broadcastSystemAnnouncement(content, extra = {}) {
     if (conn.readyState === 1) conn.send(payload);
   });
 }
+
+registerTetrisRoutes(app, () => db, broadcastSystemAnnouncement);
 
 async function broadcastMatch3ChampionsUpdate() {
   try {
@@ -487,6 +492,8 @@ function cleanupConnectionState(conn) {
     cleanupBlackjackConnection(conn._username, conn._bjRoomId, wsServer);
     cleanupLoveLetterConnection(conn._username, conn._llRoomId, wsServer);
     cleanupMatch3Connection(conn._username, conn._m3RoomId, wsServer, conn._m3ClassicSessionId);
+    cleanupTetrisConnection(conn._username, conn._tetrisRoomId, wsServer);
+    delete conn._tetrisSprintActive;
   }
 
   if (conn._location) {
@@ -678,6 +685,35 @@ wsServer.on('connection', async (connection, request) => {
           'M3_START_CLASSIC',
           'M3_SUBMIT_CLASSIC',
           'M3_ABORT_CLASSIC',
+        ].includes(type)
+      ) {
+        setTimeout(broadcastSystemStatus, 50);
+      }
+      return;
+    }
+
+    // 賽博霓虹俄羅斯方塊 Cyber Neon Tetris（1v1 宿命對決 / 2~4 人大亂鬥 / 40L 競速）
+    if (type && type.startsWith('TETRIS_')) {
+      data.username = connection._username || data.username;
+      const callbacks = {
+        getDb: () => db,
+        onRoomCreated: async (newRoomId, modeLabel) => {
+          broadcastSystemAnnouncement(`🧱 霓虹方塊 ${modeLabel} 房間 [${newRoomId}] 已開放，快來一決高下！`, {
+            gameType: 'tetris',
+            gameRoomId: newRoomId,
+          });
+        },
+        onSystemBroadcast: async (content, extra = { gameType: 'tetris' }) => {
+          broadcastSystemAnnouncement(content, extra);
+        },
+      };
+      await handleTetrisMessage(connection, type, data, wsServer, callbacks);
+      if (
+        [
+          'TETRIS_CREATE_ROOM',
+          'TETRIS_JOIN_ROOM',
+          'TETRIS_LEAVE_ROOM',
+          'TETRIS_SPRINT_STATUS',
         ].includes(type)
       ) {
         setTimeout(broadcastSystemStatus, 50);

@@ -8,6 +8,7 @@ import NiuNiuPage from './pages/NiuNiuPage';
 import BlackjackPage from './pages/BlackjackPage';
 import LoveLetterPage from './pages/LoveLetterPage';
 import Match3Page from './pages/Match3Page';
+import TetrisPage from './pages/TetrisPage';
 import { Home } from './components/ChatRoom';
 import MapComponent from './components/MapComponent';
 import './App.css';
@@ -152,6 +153,10 @@ function AppRoutes() {
           <Route
             path="/match3"
             element={user ? <Match3Page user={user} /> : <Navigate to="/login" replace />}
+          />
+          <Route
+            path="/tetris"
+            element={user ? <TetrisPage user={user} /> : <Navigate to="/login" replace />}
           />
           <Route
             path="/cursor"

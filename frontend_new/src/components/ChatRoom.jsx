@@ -130,6 +130,15 @@ const GAME_CATALOG = [
     border: '#047857',
     accent: '#6ee7b7',
   },
+  {
+    path: '/tetris',
+    icon: '🧱',
+    title: '霓虹方塊 Tetris VS',
+    desc: '1v1 擂台對決・4人亂鬥・40行極速月榜',
+    bg: 'linear-gradient(135deg, #0f172a 0%, #164e63 100%)',
+    border: '#06b6d4',
+    accent: '#67e8f9',
+  },
 ];
 
 const AVATAR_GRADIENTS = [
@@ -1289,6 +1298,16 @@ export function Home({ username, onLogout }) {
                               🏆 挑戰月榜
                             </button>
                           )}
+                          {!msg.gameRoomId && msg.gameType === 'tetris' && (
+                            <button
+                              type="button"
+                              className="hc-sys-join-btn"
+                              style={{ background: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' }}
+                              onClick={() => navigate('/tetris')}
+                            >
+                              ⚡ 挑戰速通榜
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1691,7 +1710,7 @@ export function Home({ username, onLogout }) {
               </button>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '68vh', overflowY: 'auto', paddingRight: '2px' }}>
               {GAME_CATALOG.map(game => (
                 <button
                   key={game.path}
