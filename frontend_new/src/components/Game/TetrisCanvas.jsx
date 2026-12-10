@@ -3,6 +3,7 @@
 // 3px Elastic Bounce, Line-Clear White Flash & Neon Particles, Left 14px Garbage Gauge, & Mini Piece Previews
 
 import React, { useEffect, useRef, useState } from 'react';
+import useTetrisTouchGesture from '../../hooks/useTetrisTouchGesture';
 import {
   COLS,
   VISIBLE_ROWS,
@@ -96,15 +97,23 @@ function drawNeonBlock(ctx, px, py, size, code, alpha = 1) {
 }
 
 // Mini canvas component for HOLD & NEXT piece previews
-export function PieceMiniCanvas({ type, cellSize = 16, dimmed = false }) {
+// Supports optional canvas-rendered `label` so mobile HUD has zero selectable DOM text nodes
+export function PieceMiniCanvas({
+  type,
+  cellSize = 16,
+  dimmed = false,
+  label = '',
+  labelColor = '#67e8f9',
+}) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
+    const labelH = label ? 11 : 0;
     const w = cellSize * 4 + 8;
-    const h = cellSize * 2.6 + 6;
+    const h = cellSize * 2.5 + 6 + labelH;
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     canvas.style.width = `${w}px`;
@@ -113,6 +122,16 @@ export function PieceMiniCanvas({ type, cellSize = 16, dimmed = false }) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+
+    if (label) {
+      ctx.save();
+      ctx.font = '800 9px system-ui, -apple-system, sans-serif';
+      ctx.fillStyle = labelColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(label, w / 2, 1);
+      ctx.restore();
+    }
 
     if (!type || !PIECE_SHAPES[type]) return;
     const shape = PIECE_SHAPES[type][0];
@@ -129,7 +148,7 @@ export function PieceMiniCanvas({ type, cellSize = 16, dimmed = false }) {
     const pieceW = (maxX - minX + 1) * cellSize;
     const pieceH = (maxY - minY + 1) * cellSize;
     const offsetX = (w - pieceW) / 2 - minX * cellSize;
-    const offsetY = (h - pieceH) / 2 - minY * cellSize;
+    const offsetY = labelH + (h - labelH - pieceH) / 2 - minY * cellSize;
 
     shape.forEach(([sx, sy]) => {
       drawNeonBlock(
@@ -141,9 +160,9 @@ export function PieceMiniCanvas({ type, cellSize = 16, dimmed = false }) {
         dimmed ? 0.38 : 1
       );
     });
-  }, [type, cellSize, dimmed]);
+  }, [type, cellSize, dimmed, label, labelColor]);
 
-  return <canvas ref={canvasRef} style={{ display: 'block' }} />;
+  return <canvas ref={canvasRef} style={{ display: 'block', pointerEvents: 'none' }} />;
 }
 
 export default function TetrisCanvas({
@@ -154,11 +173,13 @@ export default function TetrisCanvas({
   isMobile = false,
   onSwipeAction,
   swipeEnabled = false,
+  touchSensitivity = 1.0,
+  dropSensitivity = 1.0,
+  onCellSizeChange,
 }) {
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
   const [boardMetrics, setBoardMetrics] = useState({ cellSize: 26, gaugeWidth: 14 });
-  const touchStartRef = useRef(null);
 
   // Dynamically fit 10x20 board + 14px garbage bar inside available stage height & width
   useEffect(() => {
@@ -178,6 +199,7 @@ export default function TetrisCanvas({
       const cellByW = Math.floor(availW / COLS);
       const cellSize = Math.max(12, Math.min(36, cellByH, cellByW));
       setBoardMetrics({ cellSize, gaugeWidth: gaugeW });
+      onCellSizeChange?.(cellSize);
     };
 
     updateSize();
@@ -188,7 +210,7 @@ export default function TetrisCanvas({
       ro.disconnect();
       window.removeEventListener('resize', updateSize);
     };
-  }, [isMobile]);
+  }, [isMobile, onCellSizeChange]);
 
   // 60fps requestAnimationFrame Canvas Render Loop
   useEffect(() => {
@@ -483,46 +505,22 @@ export default function TetrisCanvas({
     };
   }, [boardMetrics, engineRef, fxRef]);
 
-  // Experimental touch swipe handler (disabled by default to ensure zero mis-taps)
-  const handlePointerDown = e => {
-    if (!swipeEnabled || !onSwipeAction) return;
-    touchStartRef.current = { x: e.clientX, y: e.clientY, lastX: e.clientX, time: performance.now(), moved: false };
-  };
-
-  const handlePointerMove = e => {
-    if (!swipeEnabled || !onSwipeAction || !touchStartRef.current) return;
-    const dx = e.clientX - touchStartRef.current.lastX;
-    const stepPx = Math.max(18, boardMetrics.cellSize * 0.9);
-    if (Math.abs(dx) >= stepPx) {
-      const steps = Math.trunc(dx / stepPx);
-      touchStartRef.current.lastX += steps * stepPx;
-      touchStartRef.current.moved = true;
-      onSwipeAction(steps > 0 ? 'RIGHT' : 'LEFT', Math.abs(steps));
-    }
-  };
-
-  const handlePointerUp = e => {
-    if (!swipeEnabled || !onSwipeAction || !touchStartRef.current) return;
-    const totalDy = e.clientY - touchStartRef.current.y;
-    const totalDx = e.clientX - touchStartRef.current.x;
-    const elapsed = performance.now() - touchStartRef.current.time;
-    if (totalDy > 48 && Math.abs(totalDy) > Math.abs(totalDx) * 1.4 && elapsed < 320) {
-      onSwipeAction('HARD_DROP');
-    } else if (totalDy < -44 && Math.abs(totalDy) > Math.abs(totalDx) * 1.4 && elapsed < 320) {
-      onSwipeAction('HOLD');
-    } else if (!touchStartRef.current.moved && Math.abs(totalDx) < 12 && Math.abs(totalDy) < 12) {
-      onSwipeAction('ROTATE_CW');
-    }
-    touchStartRef.current = null;
-  };
+  const touchGesture = useTetrisTouchGesture({
+    enabled: swipeEnabled,
+    cellSize: boardMetrics.cellSize,
+    touchSensitivity,
+    dropSensitivity,
+    onAction: onSwipeAction,
+  });
 
   return (
     <div
       ref={containerRef}
       data-tetris-board={playerUsername || 'self'}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
+      onPointerDown={swipeEnabled ? touchGesture.onPointerDown : undefined}
+      onPointerMove={swipeEnabled ? touchGesture.onPointerMove : undefined}
+      onPointerUp={swipeEnabled ? touchGesture.onPointerUp : undefined}
+      onPointerCancel={swipeEnabled ? touchGesture.onPointerCancel : undefined}
       style={{
         position: 'relative',
         width: '100%',
@@ -531,6 +529,8 @@ export default function TetrisCanvas({
         alignItems: 'center',
         justifyContent: 'center',
         userSelect: 'none',
+        WebkitUserSelect: 'none',
+        WebkitTouchCallout: 'none',
         touchAction: 'none',
       }}
     >

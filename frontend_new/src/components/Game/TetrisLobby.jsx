@@ -26,6 +26,7 @@ export default function TetrisLobby({
   onJoinRoom,
   onStartSprint,
   onOpenSettings,
+  onOpenRulebook,
   onBackToChat,
   onRegisterUpgrade,
 }) {
@@ -125,22 +126,43 @@ export default function TetrisLobby({
           flexWrap: 'wrap',
         }}
       >
-        <button
-          type="button"
-          onClick={onBackToChat}
-          style={{
-            background: 'rgba(30, 41, 59, 0.85)',
-            border: '1px solid rgba(148, 163, 184, 0.3)',
-            color: '#e2e8f0',
-            padding: '7px 14px',
-            borderRadius: '12px',
-            fontWeight: 700,
-            fontSize: '0.84rem',
-            cursor: 'pointer',
-          }}
-        >
-          ← 返回大廳
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            type="button"
+            onClick={onBackToChat}
+            style={{
+              background: 'rgba(30, 41, 59, 0.85)',
+              border: '1px solid rgba(148, 163, 184, 0.3)',
+              color: '#e2e8f0',
+              padding: '7px 13px',
+              borderRadius: '12px',
+              fontWeight: 700,
+              fontSize: '0.84rem',
+              cursor: 'pointer',
+            }}
+          >
+            ← 返回大廳
+          </button>
+
+          {onOpenRulebook && (
+            <button
+              type="button"
+              onClick={onOpenRulebook}
+              style={{
+                background: 'rgba(6, 182, 212, 0.14)',
+                border: '1px solid rgba(6, 182, 212, 0.5)',
+                color: '#67e8f9',
+                padding: '7px 12px',
+                borderRadius: '12px',
+                fontWeight: 800,
+                fontSize: '0.84rem',
+                cursor: 'pointer',
+              }}
+            >
+              📖 規則書
+            </button>
+          )}
+        </div>
 
         <div style={{ textAlign: 'center', flex: 1, minWidth: '180px' }}>
           <h1

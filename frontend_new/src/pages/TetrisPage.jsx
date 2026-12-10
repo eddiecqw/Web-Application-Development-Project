@@ -5,9 +5,11 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import useTetrisSocket from '../hooks/useTetrisSocket';
+import useTetrisTouchGesture from '../hooks/useTetrisTouchGesture';
 import TetrisLobby from '../components/Game/TetrisLobby';
 import TetrisCanvas, { PieceMiniCanvas } from '../components/Game/TetrisCanvas';
 import TetrisMiniBoard from '../components/Game/TetrisMiniBoard';
+import TetrisRulebookModal from '../components/Game/TetrisRulebookModal';
 import {
   TetrisEngine,
   BLOCK_COLORS,
@@ -38,22 +40,50 @@ const TARGET_MODES = [
   { key: 'attacker', short: '反擊', label: '4: ⚡ 反擊', keyNum: '4' },
 ];
 
+const DEFAULT_CONTROLS = {
+  das: 130,
+  arr: 30,
+  controlMode: 'buttons', // 'buttons' | 'touch' (strictly mutually exclusive)
+  buttonAlign: 'center', // 'left' | 'center' | 'right'
+  touchSensitivity: 1.0, // 0.5 ~ 1.8
+  dropSensitivity: 1.0, // 0.5 ~ 1.6
+};
+
 function loadControlPrefs() {
   try {
     const raw = localStorage.getItem('tetris_controls_v1');
     if (raw) {
       const parsed = JSON.parse(raw);
       const rawArr = Number(parsed.arr);
+      const rawHoriz = Number(parsed.touchSensitivity);
+      const rawDrop = Number(parsed.dropSensitivity);
+      const mode =
+        parsed.controlMode === 'touch' || (parsed.controlMode === undefined && parsed.swipeEnabled)
+          ? 'touch'
+          : 'buttons';
+      const align = ['left', 'center', 'right'].includes(parsed.buttonAlign)
+        ? parsed.buttonAlign
+        : 'center';
+
       return {
         das: Math.max(50, Math.min(250, Number(parsed.das) || 130)),
         arr: Math.max(0, Math.min(80, Number.isFinite(rawArr) ? rawArr : 30)),
-        swipeEnabled: Boolean(parsed.swipeEnabled),
+        controlMode: mode,
+        buttonAlign: align,
+        touchSensitivity: Math.max(
+          0.5,
+          Math.min(1.8, Number.isFinite(rawHoriz) ? Math.round(rawHoriz * 10) / 10 : 1.0)
+        ),
+        dropSensitivity: Math.max(
+          0.5,
+          Math.min(1.6, Number.isFinite(rawDrop) ? Math.round(rawDrop * 10) / 10 : 1.0)
+        ),
       };
     }
   } catch {
     // Ignore storage read error
   }
-  return { das: 130, arr: 30, swipeEnabled: false };
+  return { ...DEFAULT_CONTROLS };
 }
 
 export default function TetrisPage({ user }) {
@@ -81,6 +111,8 @@ export default function TetrisPage({ user }) {
   const [controls, setControls] = useState(loadControlPrefs);
   const controlsRef = useRef(controls);
   const [showSettings, setShowSettings] = useState(false);
+  const [showRulebook, setShowRulebook] = useState(false);
+  const [mobileCellSize, setMobileCellSize] = useState(24);
 
   // Dual-Track BGM Hysteresis State Refs
   const bgmTrackRef = useRef('main');
@@ -894,6 +926,7 @@ export default function TetrisPage({ user }) {
 
   const handleSwipeAction = useCallback(
     (action, steps = 1) => {
+      tetrisAudio.unlockAudio();
       if (!isPlayingRef.current) return;
       if (action === 'LEFT') {
         for (let i = 0; i < steps; i++) {
@@ -903,6 +936,12 @@ export default function TetrisPage({ user }) {
         for (let i = 0; i < steps; i++) {
           if (engineRef.current.moveHorizontal(1)) tetrisAudio.playMove();
         }
+      } else if (action === 'SOFT_DROP') {
+        let moved = false;
+        for (let i = 0; i < steps; i++) {
+          if (engineRef.current.softDropStep()) moved = true;
+        }
+        if (moved) tetrisAudio.playSoftDrop();
       } else if (action === 'ROTATE_CW') {
         triggerRotate(1);
       } else if (action === 'HARD_DROP') {
@@ -914,10 +953,19 @@ export default function TetrisPage({ user }) {
     [triggerRotate, triggerHardDrop, triggerHold]
   );
 
+  const isTouchMode = controls.controlMode === 'touch';
+  const mobileTouchGesture = useTetrisTouchGesture({
+    enabled: isTouchMode,
+    cellSize: mobileCellSize,
+    touchSensitivity: controls.touchSensitivity,
+    dropSensitivity: controls.dropSensitivity,
+    onAction: handleSwipeAction,
+  });
+
   // PC Keyboard Listeners
   useEffect(() => {
     const onKeyDown = e => {
-      if (showSettings) return;
+      if (showSettings || showRulebook) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       tetrisAudio.unlockAudio();
@@ -997,6 +1045,7 @@ export default function TetrisPage({ user }) {
     };
   }, [
     showSettings,
+    showRulebook,
     sprintActive,
     sprintLevel,
     roomData,
@@ -1147,6 +1196,23 @@ export default function TetrisPage({ user }) {
   const isInActivePlayView =
     sprintActive || (roomData && roomData.status !== 'waiting' && !isSpectatingBattle);
 
+  // Prevent iOS Safari / WKWebView native text-selection callout ("搜尋 | 翻譯") during gameplay
+  useEffect(() => {
+    if (!isInActivePlayView) return undefined;
+    const clearNativeSelection = () => {
+      const sel = window.getSelection?.();
+      if (sel && sel.rangeCount > 0) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+          sel.removeAllRanges();
+        }
+      }
+    };
+    document.addEventListener('selectionchange', clearNativeSelection);
+    clearNativeSelection();
+    return () => document.removeEventListener('selectionchange', clearNativeSelection);
+  }, [isInActivePlayView]);
+
   // Ambient Lobby / Waiting Room BGM (0.15 gentle volume) & Settlement Stop Guard
   useEffect(() => {
     const inTetrisLobby = !roomId && !sprintActive && !sprintResult;
@@ -1205,47 +1271,69 @@ export default function TetrisPage({ user }) {
   // =========================================================================
   const renderSettingsModal = () => {
     if (!showSettings) return null;
+    const activeTouch = controls.controlMode === 'touch';
+
+    const formatSensLabel = val => {
+      if (val <= 0.75) return `${val.toFixed(1)}x (沉穩防偏)`;
+      if (val >= 1.25) return `${val.toFixed(1)}x (極速靈敏)`;
+      return `${val.toFixed(1)}x (標準)`;
+    };
+
+    const formatDropSensLabel = val => {
+      if (val <= 0.75) return `${val.toFixed(1)}x (強防誤觸)`;
+      if (val >= 1.25) return `${val.toFixed(1)}x (輕快下甩)`;
+      return `${val.toFixed(1)}x (標準)`;
+    };
+
     return (
       <div
         onClick={() => setShowSettings(false)}
+        onContextMenu={e => e.preventDefault()}
         style={{
           position: 'fixed',
           inset: 0,
-          background: 'rgba(9, 13, 22, 0.78)',
+          background: 'rgba(9, 13, 22, 0.8)',
           backdropFilter: 'blur(8px)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 1200,
-          padding: '16px',
+          padding: '14px',
+          boxSizing: 'border-box',
         }}
       >
         <div
           onClick={e => e.stopPropagation()}
           style={{
             width: '100%',
-            maxWidth: '380px',
+            maxWidth: '430px',
+            maxHeight: '88dvh',
+            overflowY: 'auto',
             background: 'linear-gradient(145deg, #0f172a 0%, #1e293b 100%)',
             border: '1px solid rgba(6, 182, 212, 0.5)',
             borderRadius: '22px',
-            padding: '22px',
+            padding: '18px 18px 16px',
             color: '#f1f5f9',
-            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.65)',
+            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.72)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '16px',
+            gap: '13px',
+            boxSizing: 'border-box',
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#67e8f9' }}>⚙️ 操控手感與音效設定</h3>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#67e8f9' }}>⚙️ 操控模式、靈敏度與音效</h3>
             <button
               type="button"
               onClick={() => setShowSettings(false)}
               style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#94a3b8',
-                fontSize: '1.1rem',
+                background: 'rgba(30, 41, 59, 0.85)',
+                border: '1px solid rgba(148, 163, 184, 0.3)',
+                color: '#cbd5e1',
+                width: '28px',
+                height: '28px',
+                borderRadius: '8px',
+                fontSize: '0.95rem',
                 cursor: 'pointer',
               }}
             >
@@ -1253,50 +1341,279 @@ export default function TetrisPage({ user }) {
             </button>
           </div>
 
-          {/* DAS */}
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '4px' }}>
-              <span>DAS 延遲連發啟動 (預設 130ms)</span>
-              <strong style={{ color: '#67e8f9' }}>{controls.das} ms</strong>
+          {/* 1. Mutually Exclusive Mobile Control Mode Toggle */}
+          <div
+            style={{
+              background: 'rgba(9, 13, 22, 0.68)',
+              border: `1px solid ${activeTouch ? 'rgba(236, 72, 153, 0.5)' : 'rgba(6, 182, 212, 0.45)'}`,
+              borderRadius: '14px',
+              padding: '11px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.84rem', fontWeight: 900, color: '#f8fafc' }}>
+                📱 手機操控方式（互斥防誤觸）
+              </span>
+              <span
+                style={{
+                  fontSize: '0.68rem',
+                  fontWeight: 800,
+                  color: activeTouch ? '#f472b6' : '#67e8f9',
+                }}
+              >
+                {activeTouch ? '👆 觸控啟用中' : '🕹️ 按鍵啟用中'}
+              </span>
             </div>
-            <input
-              type="range"
-              min={50}
-              max={250}
-              step={5}
-              value={controls.das}
-              onChange={e => setControls(prev => ({ ...prev, das: Number(e.target.value) }))}
-              style={{ width: '100%', accentColor: '#06b6d4' }}
-            />
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '6px',
+                background: 'rgba(15, 23, 42, 0.9)',
+                padding: '4px',
+                borderRadius: '11px',
+                border: '1px solid rgba(148, 163, 184, 0.2)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setControls(prev => ({
+                    ...prev,
+                    controlMode: 'buttons',
+                  }))
+                }
+                style={{
+                  padding: '8px 6px',
+                  borderRadius: '8px',
+                  border: !activeTouch ? '1px solid #06b6d4' : '1px solid transparent',
+                  background: !activeTouch
+                    ? 'linear-gradient(135deg, rgba(6, 182, 212, 0.3), rgba(37, 99, 235, 0.38))'
+                    : 'transparent',
+                  color: !activeTouch ? '#67e8f9' : '#94a3b8',
+                  fontWeight: 900,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                }}
+              >
+                🕹️ 虛擬按鍵模式
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  resetInputState();
+                  setControls(prev => ({
+                    ...prev,
+                    controlMode: 'touch',
+                  }));
+                }}
+                style={{
+                  padding: '8px 6px',
+                  borderRadius: '8px',
+                  border: activeTouch ? '1px solid #ec4899' : '1px solid transparent',
+                  background: activeTouch
+                    ? 'linear-gradient(135deg, rgba(236, 72, 153, 0.32), rgba(168, 85, 247, 0.38))'
+                    : 'transparent',
+                  color: activeTouch ? '#fbcfe8' : '#94a3b8',
+                  fontWeight: 900,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                }}
+              >
+                👆 觸控手勢模式
+              </button>
+            </div>
+
+            <div style={{ fontSize: '0.72rem', color: '#94a3b8', lineHeight: 1.45 }}>
+              {activeTouch
+                ? '已自動隱藏下方虛擬按鍵，單指可於棋盤或下方觸控區自由滑動，不擋視線且零誤觸。'
+                : '已停用棋盤觸控滑動，採用緊湊雙排單手按鍵佈局，避免誤觸畫面導致方塊亂轉或掉落。'}
+            </div>
+
+            {!activeTouch && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', paddingTop: '2px' }}>
+                <span style={{ fontSize: '0.75rem', color: '#cbd5e1', fontWeight: 700 }}>🤚 單手按鍵位置：</span>
+                <div style={{ display: 'flex', gap: '5px' }}>
+                  {[
+                    { key: 'left', label: '偏左' },
+                    { key: 'center', label: '置中' },
+                    { key: 'right', label: '偏右' },
+                  ].map(opt => {
+                    const sel = controls.buttonAlign === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setControls(prev => ({ ...prev, buttonAlign: opt.key }))}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '8px',
+                          border: sel ? '1px solid #06b6d4' : '1px solid rgba(148,163,184,0.25)',
+                          background: sel ? 'rgba(6, 182, 212, 0.22)' : 'rgba(30, 41, 59, 0.7)',
+                          color: sel ? '#67e8f9' : '#94a3b8',
+                          fontSize: '0.72rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* ARR */}
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '4px' }}>
-              <span>ARR 連發移動間隔 (預設 30ms, 0=瞬移)</span>
-              <strong style={{ color: '#67e8f9' }}>{controls.arr} ms</strong>
+          {/* 2. Touch Sensitivity Sliders & Touch Operation Guide */}
+          <div
+            style={{
+              background: 'rgba(9, 13, 22, 0.62)',
+              border: `1px solid ${activeTouch ? 'rgba(236, 72, 153, 0.42)' : 'rgba(148, 163, 184, 0.2)'}`,
+              borderRadius: '14px',
+              padding: '11px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '9px',
+            }}
+          >
+            <div style={{ fontSize: '0.82rem', fontWeight: 900, color: '#f9a8d4' }}>
+              🎯 觸控靈敏度與手勢操作規則
             </div>
-            <input
-              type="range"
-              min={0}
-              max={80}
-              step={5}
-              value={controls.arr}
-              onChange={e => setControls(prev => ({ ...prev, arr: Number(e.target.value) }))}
-              style={{ width: '100%', accentColor: '#06b6d4' }}
-            />
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.77rem', marginBottom: '3px' }}>
+                <span style={{ color: '#cbd5e1' }}>↔️ 左右水平滑動靈敏度</span>
+                <strong style={{ color: '#f472b6' }}>{formatSensLabel(controls.touchSensitivity)}</strong>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={1.8}
+                step={0.1}
+                value={controls.touchSensitivity}
+                onChange={e =>
+                  setControls(prev => ({ ...prev, touchSensitivity: Number(e.target.value) }))
+                }
+                style={{ width: '100%', accentColor: '#ec4899' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.66rem', color: '#64748b' }}>
+                <span>0.5x 沉穩防滑過頭</span>
+                <span>1.0x 標準</span>
+                <span>1.8x 短距極速</span>
+              </div>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.77rem', marginBottom: '3px' }}>
+                <span style={{ color: '#cbd5e1' }}>⏬ 下滑軟降 / 快甩硬降靈敏度</span>
+                <strong style={{ color: '#fde047' }}>{formatDropSensLabel(controls.dropSensitivity)}</strong>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={1.6}
+                step={0.1}
+                value={controls.dropSensitivity}
+                onChange={e =>
+                  setControls(prev => ({ ...prev, dropSensitivity: Number(e.target.value) }))
+                }
+                style={{ width: '100%', accentColor: '#facc15' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.66rem', color: '#64748b' }}>
+                <span>0.5x 嚴防誤觸硬降</span>
+                <span>1.0x 標準</span>
+                <span>1.6x 輕甩即落</span>
+              </div>
+            </div>
+
+            {/* Explicit Touch Gesture Rules */}
+            <div
+              style={{
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(236, 72, 153, 0.22)',
+                borderRadius: '10px',
+                padding: '8px 10px',
+                fontSize: '0.72rem',
+                color: '#cbd5e1',
+                lineHeight: 1.55,
+              }}
+            >
+              <div style={{ fontWeight: 800, color: '#fbcfe8', marginBottom: '2px' }}>
+                📖 觸控模式操作規則：
+              </div>
+              <div>• <strong>左右滑動</strong>：水平移動（下滑期間自動鎖定欄位，防止下甩歪一格）</div>
+              <div>• <strong>輕點一下</strong>：順時針旋轉（↻）</div>
+              <div>• <strong>向下慢滑</strong>：逐格加速軟降（手指停頓再放開不會觸發硬降）</div>
+              <div>• <strong>快速下甩</strong>：瞬間硬降鎖定（⏬）</div>
+              <div>• <strong>暫存 / 逆轉</strong>：點擊下方邊角獨立「<strong>🔄 暫存</strong> / <strong>↺ 逆轉</strong>」輔助鍵或點擊左上角 <strong>HOLD</strong> 方塊框</div>
+            </div>
           </div>
 
-          {/* BGM Toggle & Volume Slider */}
+          {/* 3. DAS / ARR Repeat Tuning (Button Mode & PC Keyboard) */}
+          <div
+            style={{
+              background: 'rgba(9, 13, 22, 0.52)',
+              border: '1px solid rgba(148, 163, 184, 0.18)',
+              borderRadius: '14px',
+              padding: '10px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#94a3b8' }}>
+              ⌨️ 按鍵連發手感（虛擬方向鍵 & 電腦鍵盤）
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.77rem', marginBottom: '2px' }}>
+                <span>DAS 長按啟動延遲 (預設 130ms)</span>
+                <strong style={{ color: '#67e8f9' }}>{controls.das} ms</strong>
+              </div>
+              <input
+                type="range"
+                min={50}
+                max={250}
+                step={5}
+                value={controls.das}
+                onChange={e => setControls(prev => ({ ...prev, das: Number(e.target.value) }))}
+                style={{ width: '100%', accentColor: '#06b6d4' }}
+              />
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.77rem', marginBottom: '2px' }}>
+                <span>ARR 連發移動間隔 (預設 30ms, 0=瞬移)</span>
+                <strong style={{ color: '#67e8f9' }}>{controls.arr} ms</strong>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={80}
+                step={5}
+                value={controls.arr}
+                onChange={e => setControls(prev => ({ ...prev, arr: Number(e.target.value) }))}
+                style={{ width: '100%', accentColor: '#06b6d4' }}
+              />
+            </div>
+          </div>
+
+          {/* 4. Audio Settings */}
           <div
             style={{
               background: 'rgba(9, 13, 22, 0.55)',
               border: '1px solid rgba(6, 182, 212, 0.22)',
               borderRadius: '14px',
-              padding: '12px',
+              padding: '10px 12px',
               display: 'flex',
               flexDirection: 'column',
-              gap: '10px',
+              gap: '8px',
             }}
           >
             <label
@@ -1304,7 +1621,7 @@ export default function TetrisPage({ user }) {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                fontSize: '0.86rem',
+                fontSize: '0.82rem',
                 cursor: 'pointer',
               }}
             >
@@ -1313,12 +1630,12 @@ export default function TetrisPage({ user }) {
                 type="checkbox"
                 checked={!muted && !bgmMuted}
                 onChange={handleToggleBgmMute}
-                style={{ width: '18px', height: '18px', accentColor: '#06b6d4' }}
+                style={{ width: '17px', height: '17px', accentColor: '#06b6d4' }}
               />
             </label>
 
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '4px', color: '#cbd5e1' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '2px', color: '#cbd5e1' }}>
                 <span>🎚️ BGM 混音音量</span>
                 <strong style={{ color: '#67e8f9' }}>{Math.round(bgmVolume * 100)}%</strong>
               </div>
@@ -1338,7 +1655,7 @@ export default function TetrisPage({ user }) {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                fontSize: '0.86rem',
+                fontSize: '0.82rem',
                 cursor: 'pointer',
               }}
             >
@@ -1347,48 +1664,15 @@ export default function TetrisPage({ user }) {
                 type="checkbox"
                 checked={!muted && !sfxMuted}
                 onChange={handleToggleSfxMute}
-                style={{ width: '18px', height: '18px', accentColor: '#06b6d4' }}
+                style={{ width: '17px', height: '17px', accentColor: '#06b6d4' }}
               />
             </label>
-          </div>
-
-          {/* Experimental Swipe Toggle */}
-          <label
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: '0.84rem',
-              cursor: 'pointer',
-            }}
-          >
-            <span>📱 手勢滑動模式（實驗開關，預設關閉防誤觸）</span>
-            <input
-              type="checkbox"
-              checked={controls.swipeEnabled}
-              onChange={e => setControls(prev => ({ ...prev, swipeEnabled: e.target.checked }))}
-              style={{ width: '18px', height: '18px', accentColor: '#ec4899' }}
-            />
-          </label>
-
-          {/* PC Keymap Hint */}
-          <div
-            style={{
-              background: 'rgba(9, 13, 22, 0.7)',
-              borderRadius: '12px',
-              padding: '10px 12px',
-              fontSize: '0.74rem',
-              color: '#94a3b8',
-              lineHeight: 1.6,
-            }}
-          >
-            <strong style={{ color: '#cbd5e1' }}>⌨️ PC 鍵位：</strong>←/→ 移動 · ↓ 軟降 · Space 硬降 · ↑/X 順轉 · Z/Ctrl 逆轉 · C/Shift 暫存 · 1~4 切換亂鬥目標
           </div>
 
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
               type="button"
-              onClick={() => setControls({ das: 130, arr: 30, swipeEnabled: false })}
+              onClick={() => setControls({ ...DEFAULT_CONTROLS })}
               style={{
                 flex: 1,
                 padding: '9px',
@@ -1406,7 +1690,7 @@ export default function TetrisPage({ user }) {
               type="button"
               onClick={() => setShowSettings(false)}
               style={{
-                flex: 1,
+                flex: 1.2,
                 padding: '9px',
                 borderRadius: '11px',
                 border: 'none',
@@ -1416,7 +1700,7 @@ export default function TetrisPage({ user }) {
                 cursor: 'pointer',
               }}
             >
-              完成
+              完成儲存
             </button>
           </div>
         </div>
@@ -2022,6 +2306,23 @@ export default function TetrisPage({ user }) {
 
             <button
               type="button"
+              onClick={() => setShowRulebook(true)}
+              style={{
+                background: 'rgba(6, 182, 212, 0.14)',
+                border: '1px solid rgba(6, 182, 212, 0.48)',
+                color: '#67e8f9',
+                padding: '6px 11px',
+                borderRadius: '10px',
+                fontWeight: 800,
+                fontSize: '0.8rem',
+                cursor: 'pointer',
+              }}
+            >
+              📖 規則書
+            </button>
+
+            <button
+              type="button"
               onClick={copyRoomId}
               title="點擊複製房號"
               style={{
@@ -2323,7 +2624,23 @@ export default function TetrisPage({ user }) {
             border: '1px solid rgba(6, 182, 212, 0.35)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setShowRulebook(true)}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '10px',
+                border: '1px solid rgba(6, 182, 212, 0.48)',
+                background: 'rgba(6, 182, 212, 0.14)',
+                color: '#67e8f9',
+                fontWeight: 800,
+                fontSize: '0.76rem',
+                cursor: 'pointer',
+              }}
+            >
+              📖 規則
+            </button>
             <span
               style={{
                 padding: '3px 10px',
@@ -2467,6 +2784,23 @@ export default function TetrisPage({ user }) {
               }}
             >
               🚪 {sprintActive ? '結束挑戰' : '離開房間'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRulebook(true)}
+              style={{
+                background: 'rgba(6, 182, 212, 0.14)',
+                border: '1px solid rgba(6, 182, 212, 0.48)',
+                color: '#67e8f9',
+                padding: '5px 11px',
+                borderRadius: '10px',
+                fontWeight: 800,
+                fontSize: '0.78rem',
+                cursor: 'pointer',
+              }}
+            >
+              📖 規則書
             </button>
 
             <span style={{ fontWeight: 900, fontSize: '0.92rem', color: '#67e8f9' }}>
@@ -2744,6 +3078,10 @@ export default function TetrisPage({ user }) {
               playerUsername={username}
               incomingAlert={incomingAlert}
               isMobile={false}
+              swipeEnabled={isTouchMode}
+              touchSensitivity={controls.touchSensitivity}
+              dropSensitivity={controls.dropSensitivity}
+              onSwipeAction={handleSwipeAction}
             />
 
             {/* Floating Clear / Offset Callout */}
@@ -2893,14 +3231,21 @@ export default function TetrisPage({ user }) {
   };
 
   // =========================================================================
-  // MOBILE (< 768px): 16% / 54% / 30% PORTRAIT ONE-HANDED GAMEPAD LAYOUT
+  // MOBILE (< 768px): SINGLE-FINGER ERGONOMIC BUTTONS OR UNIFIED TOUCH ARENA
   // =========================================================================
   const renderMobileBattle = () => {
     const isFFA = !sprintActive && roomData?.mode === 'ffa';
     const currentStrategyObj = TARGET_MODES.find(t => t.key === myPlayer?.targetMode);
+    const dockJustify =
+      controls.buttonAlign === 'left'
+        ? 'flex-start'
+        : controls.buttonAlign === 'right'
+          ? 'flex-end'
+          : 'center';
 
     return (
       <div
+        onContextMenu={e => e.preventDefault()}
         style={{
           width: '100vw',
           height: 'calc(100dvh - var(--guest-banner-height, 0px))',
@@ -2910,116 +3255,201 @@ export default function TetrisPage({ user }) {
           touchAction: 'none',
           userSelect: 'none',
           WebkitUserSelect: 'none',
+          WebkitTouchCallout: 'none',
           boxSizing: 'border-box',
         }}
       >
-        {/* 1. TOP STATUS BAR (16%) */}
+        {/* 1. TOP UTILITY TOOLBAR (Separated from HOLD to prevent top-left OS/WebView overlays) */}
         <div
           style={{
-            height: '16%',
-            minHeight: '86px',
-            padding: '4px 8px',
+            height: '36px',
+            flexShrink: 0,
+            padding: '0 10px',
             boxSizing: 'border-box',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '6px',
-            background: 'rgba(9, 13, 22, 0.85)',
-            borderBottom: '1px solid rgba(148, 163, 184, 0.16)',
+            background: 'rgba(9, 13, 22, 0.94)',
+            borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
           }}
         >
-          {/* Left: Compact HOLD + Horizontal NEXT (2 pieces) + Mini Actions */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', flexShrink: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={sprintActive ? exitSprintToLobby : handleLeaveRoom}
+              aria-label="離開"
+              style={{
+                background: 'rgba(30, 41, 59, 0.9)',
+                border: '1px solid rgba(148, 163, 184, 0.32)',
+                color: '#cbd5e1',
+                borderRadius: '8px',
+                padding: '3px 9px',
+                fontSize: '0.72rem',
+                fontWeight: 800,
+              }}
+            >
+              🚪
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRulebook(true)}
+              style={{
+                background: 'rgba(6, 182, 212, 0.16)',
+                border: '1px solid rgba(6, 182, 212, 0.48)',
+                color: '#67e8f9',
+                borderRadius: '8px',
+                padding: '3px 9px',
+                fontSize: '0.72rem',
+                fontWeight: 800,
+              }}
+            >
+              📖 規則
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {sprintActive && (
               <button
                 type="button"
-                onClick={sprintActive ? exitSprintToLobby : handleLeaveRoom}
+                onClick={() => startSprintGame(sprintLevel)}
                 style={{
-                  background: 'rgba(30, 41, 59, 0.9)',
-                  border: '1px solid rgba(148,163,184,0.3)',
-                  color: '#cbd5e1',
-                  borderRadius: '7px',
-                  padding: '2px 7px',
-                  fontSize: '0.68rem',
+                  background: 'rgba(250, 204, 21, 0.15)',
+                  border: '1px solid rgba(250, 204, 21, 0.45)',
+                  color: '#fde047',
+                  borderRadius: '8px',
+                  padding: '3px 8px',
+                  fontSize: '0.7rem',
                   fontWeight: 800,
                 }}
               >
-                🚪
+                🔄 重開
               </button>
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                style={{
-                  background: 'rgba(30, 41, 59, 0.9)',
-                  border: '1px solid rgba(148,163,184,0.3)',
-                  color: '#e2e8f0',
-                  borderRadius: '7px',
-                  padding: '2px 7px',
-                  fontSize: '0.68rem',
-                }}
-              >
-                {isAnyMutedAll ? '🔇' : '🔊'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                style={{
-                  background: 'rgba(30, 41, 59, 0.9)',
-                  border: '1px solid rgba(6,182,212,0.4)',
-                  color: '#67e8f9',
-                  borderRadius: '7px',
-                  padding: '2px 7px',
-                  fontSize: '0.68rem',
-                }}
-              >
-                ⚙️
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              style={{
+                background: isTouchMode ? 'rgba(236, 72, 153, 0.18)' : 'rgba(6, 182, 212, 0.15)',
+                border: `1px solid ${isTouchMode ? 'rgba(236, 72, 153, 0.5)' : 'rgba(6, 182, 212, 0.45)'}`,
+                color: isTouchMode ? '#fbcfe8' : '#67e8f9',
+                borderRadius: '8px',
+                padding: '3px 8px',
+                fontSize: '0.68rem',
+                fontWeight: 800,
+              }}
+            >
+              {isTouchMode ? '👆 觸控' : '🕹️ 按鍵'}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label="靜音切換"
+              style={{
+                background: 'rgba(30, 41, 59, 0.9)',
+                border: '1px solid rgba(148, 163, 184, 0.32)',
+                color: '#e2e8f0',
+                borderRadius: '8px',
+                padding: '3px 8px',
+                fontSize: '0.72rem',
+              }}
+            >
+              {isAnyMutedAll ? '🔇' : '🔊'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              aria-label="設定"
+              style={{
+                background: 'rgba(30, 41, 59, 0.9)',
+                border: '1px solid rgba(6, 182, 212, 0.45)',
+                color: '#67e8f9',
+                borderRadius: '8px',
+                padding: '3px 8px',
+                fontSize: '0.72rem',
+              }}
+            >
+              ⚙️
+            </button>
+          </div>
+        </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <div
-                style={{
-                  background: 'rgba(15, 23, 42, 0.9)',
-                  border: '1px solid rgba(6, 182, 212, 0.4)',
-                  borderRadius: '8px',
-                  padding: '2px 4px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                }}
-              >
-                <span style={{ fontSize: '0.54rem', color: '#67e8f9', fontWeight: 800 }}>HOLD</span>
-                <PieceMiniCanvas type={hud.holdPiece} cellSize={9} dimmed={hud.holdUsed} />
-              </div>
+        {/* 2. HUD ROW (Canvas-rendered HOLD & NEXT labels = zero DOM text nodes for iOS selection!) */}
+        <div
+          style={{
+            flexShrink: 0,
+            minHeight: '56px',
+            padding: '4px 10px',
+            boxSizing: 'border-box',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            background: 'rgba(9, 13, 22, 0.78)',
+            borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+          }}
+        >
+          {/* Left: Tappable High-Clarity HOLD + Horizontal NEXT (2 pieces) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <button
+              type="button"
+              aria-label="暫存方塊"
+              onPointerDown={e => {
+                e.preventDefault();
+                e.stopPropagation();
+                triggerHold();
+              }}
+              style={{
+                background: 'rgba(15, 23, 42, 0.94)',
+                border: `1.5px solid ${hud.holdUsed ? 'rgba(148, 163, 184, 0.3)' : 'rgba(6, 182, 212, 0.65)'}`,
+                borderRadius: '10px',
+                padding: '3px 5px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                boxShadow: hud.holdUsed ? 'none' : '0 0 10px rgba(6, 182, 212, 0.18)',
+                touchAction: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              <PieceMiniCanvas
+                type={hud.holdPiece}
+                cellSize={11}
+                dimmed={hud.holdUsed}
+                label="HOLD"
+                labelColor={hud.holdUsed ? '#64748b' : '#67e8f9'}
+              />
+            </button>
 
-              <div
-                style={{
-                  background: 'rgba(15, 23, 42, 0.9)',
-                  border: '1px solid rgba(148, 163, 184, 0.25)',
-                  borderRadius: '8px',
-                  padding: '2px 5px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                }}
-              >
-                <span style={{ fontSize: '0.54rem', color: '#94a3b8', fontWeight: 800 }}>NEXT</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-                  {hud.nextPieces.slice(0, 2).map((pt, i) => (
-                    <PieceMiniCanvas key={i} type={pt} cellSize={9} />
-                  ))}
-                </div>
-              </div>
+            <div
+              style={{
+                background: 'rgba(15, 23, 42, 0.92)',
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                borderRadius: '10px',
+                padding: '3px 6px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '3px',
+              }}
+            >
+              {hud.nextPieces.slice(0, 2).map((pt, i) => (
+                <PieceMiniCanvas
+                  key={i}
+                  type={pt}
+                  cellSize={i === 0 ? 11 : 10}
+                  label={i === 0 ? 'NEXT' : ' '}
+                  labelColor="#94a3b8"
+                />
+              ))}
             </div>
           </div>
 
           {/* Right: 40L Timer OR Opponent Mini Cards */}
           {sprintActive ? (
-            <div style={{ textAlign: 'right', paddingRight: '4px' }}>
-              <div style={{ fontFamily: 'monospace', fontSize: '1.2rem', fontWeight: 900, color: '#fde047' }}>
+            <div style={{ textAlign: 'right', paddingRight: '2px' }}>
+              <div style={{ fontFamily: 'monospace', fontSize: '1.16rem', fontWeight: 900, color: '#fde047' }}>
                 {formatSprintTime(sprintElapsedMs)}
               </div>
-              <div style={{ fontSize: '0.78rem', fontWeight: 900, color: '#67e8f9' }}>
+              <div style={{ fontSize: '0.76rem', fontWeight: 900, color: '#67e8f9' }}>
                 {Math.min(40, hud.lines)} / 40 行
               </div>
             </div>
@@ -3070,302 +3500,374 @@ export default function TetrisPage({ user }) {
           )}
         </div>
 
-        {/* 2. CENTER MAIN PLAYFIELD (54%) */}
+        {/* 3. MAIN PLAYFIELD + MUTUALLY EXCLUSIVE TOUCH ARENA OR COMPACT SINGLE-THUMB BUTTONS */}
         <div
+          onPointerDown={isTouchMode ? mobileTouchGesture.onPointerDown : undefined}
+          onPointerMove={isTouchMode ? mobileTouchGesture.onPointerMove : undefined}
+          onPointerUp={isTouchMode ? mobileTouchGesture.onPointerUp : undefined}
+          onPointerCancel={isTouchMode ? mobileTouchGesture.onPointerCancel : undefined}
           style={{
-            height: '54%',
-            position: 'relative',
+            flex: 1,
+            minHeight: 0,
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            flexDirection: 'column',
             overflow: 'hidden',
+            touchAction: 'none',
           }}
         >
-          <TetrisCanvas
-            engineRef={engineRef}
-            fxRef={fxRef}
-            playerUsername={username}
-            incomingAlert={incomingAlert}
-            isMobile
-            swipeEnabled={controls.swipeEnabled}
-            onSwipeAction={handleSwipeAction}
-          />
-
-          {/* Semi-transparent Upper-Middle Clear Callout */}
-          {callout && (
-            <div
-              key={callout.id}
-              style={{
-                position: 'absolute',
-                top: '24%',
-                left: '50%',
-                transform: 'translateX(-50%)',
-                pointerEvents: 'none',
-                textAlign: 'center',
-                zIndex: 18,
-                opacity: 0.92,
-                animation: 'tetrisFloatPop 1s ease-out forwards',
-              }}
-            >
-              <div
-                style={{
-                  fontSize: '1.2rem',
-                  fontWeight: 900,
-                  fontStyle: 'italic',
-                  color: callout.color,
-                  textShadow: `0 0 14px ${callout.color}, 0 2px 6px #000`,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {callout.primary}
-              </div>
-              {callout.secondary && (
-                <div style={{ fontSize: '0.7rem', fontWeight: 900, color: '#fde047', textShadow: '0 2px 5px #000' }}>
-                  {callout.secondary}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Countdown Overlay */}
-          {countdownText && (
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                pointerEvents: 'none',
-                zIndex: 25,
-              }}
-            >
-              <div
-                key={countdownText}
-                style={{
-                  fontSize: '3.4rem',
-                  fontWeight: 900,
-                  fontStyle: 'italic',
-                  color: countdownText === 'GO!' ? '#fde047' : '#67e8f9',
-                  textShadow: '0 0 24px rgba(6, 182, 212, 0.9), 0 4px 12px #000',
-                }}
-              >
-                {countdownText}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 3. BOTTOM VIRTUAL GAMEPAD (30%) */}
-        <div
-          style={{
-            height: '30%',
-            padding: '4px 12px 10px',
-            boxSizing: 'border-box',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '10px',
-            background: 'linear-gradient(180deg, rgba(9, 13, 22, 0.4) 0%, rgba(15, 23, 42, 0.95) 100%)',
-            borderTop: '1px solid rgba(6, 182, 212, 0.2)',
-          }}
-        >
-          {/* Left Cluster: Spaced Upper Hard Drop + Left/Right DAS/ARR + Lower Soft Drop */}
-          <div
-            style={{
-              flex: 1.15,
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-              gap: '5px',
-            }}
-          >
-            {/* Spaced-out Hard Drop Button on top */}
-            <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: '2px' }}>
-              <button
-                type="button"
-                onPointerDown={e => {
-                  e.preventDefault();
-                  triggerHardDrop();
-                }}
-                style={{
-                  width: '78%',
-                  height: '34px',
-                  borderRadius: '11px',
-                  border: '1.5px solid #facc15',
-                  background: 'linear-gradient(135deg, rgba(250, 204, 21, 0.25), rgba(234, 88, 12, 0.35))',
-                  color: '#fde047',
-                  fontWeight: 900,
-                  fontSize: '0.8rem',
-                  touchAction: 'none',
-                }}
-              >
-                ⏬ 硬降 DROP
-              </button>
-            </div>
-
-            {/* Left & Right with Pointer DAS/ARR */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', flex: 1 }}>
-              <button
-                type="button"
-                onPointerDown={e => {
-                  e.preventDefault();
-                  pressDirection(-1);
-                }}
-                onPointerUp={() => releaseDirection(-1)}
-                onPointerCancel={() => releaseDirection(-1)}
-                onPointerLeave={() => releaseDirection(-1)}
-                style={{
-                  borderRadius: '14px',
-                  border: '1.5px solid rgba(6, 182, 212, 0.6)',
-                  background: 'rgba(15, 23, 42, 0.9)',
-                  color: '#67e8f9',
-                  fontSize: '1.35rem',
-                  fontWeight: 900,
-                  touchAction: 'none',
-                }}
-              >
-                ⬅️
-              </button>
-
-              <button
-                type="button"
-                onPointerDown={e => {
-                  e.preventDefault();
-                  pressDirection(1);
-                }}
-                onPointerUp={() => releaseDirection(1)}
-                onPointerCancel={() => releaseDirection(1)}
-                onPointerLeave={() => releaseDirection(1)}
-                style={{
-                  borderRadius: '14px',
-                  border: '1.5px solid rgba(6, 182, 212, 0.6)',
-                  background: 'rgba(15, 23, 42, 0.9)',
-                  color: '#67e8f9',
-                  fontSize: '1.35rem',
-                  fontWeight: 900,
-                  touchAction: 'none',
-                }}
-              >
-                ➡️
-              </button>
-            </div>
-
-            {/* Bottom Soft Drop */}
-            <button
-              type="button"
-              onPointerDown={e => {
-                e.preventDefault();
-                inputRef.current.softDrop = true;
-              }}
-              onPointerUp={() => {
-                inputRef.current.softDrop = false;
-              }}
-              onPointerCancel={() => {
-                inputRef.current.softDrop = false;
-              }}
-              onPointerLeave={() => {
-                inputRef.current.softDrop = false;
-              }}
-              style={{
-                height: '34px',
-                borderRadius: '11px',
-                border: '1px solid rgba(148, 163, 184, 0.45)',
-                background: 'rgba(30, 41, 59, 0.85)',
-                color: '#e2e8f0',
-                fontWeight: 800,
-                fontSize: '0.78rem',
-                touchAction: 'none',
-              }}
-            >
-              ⬇️ 軟降
-            </button>
-          </div>
-
-          {/* Right Cluster: Top-Left CCW + Top-Right HOLD + Large Circle CW Rotate */}
+          {/* Center 10x20 Canvas Stage */}
           <div
             style={{
               flex: 1,
-              height: '100%',
+              minHeight: 0,
+              position: 'relative',
               display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
               alignItems: 'center',
-              gap: '6px',
+              justifyContent: 'center',
+              overflow: 'hidden',
             }}
           >
-            <div style={{ display: 'flex', width: '100%', justifyContent: 'space-between', gap: '8px' }}>
+            <TetrisCanvas
+              engineRef={engineRef}
+              fxRef={fxRef}
+              playerUsername={username}
+              incomingAlert={incomingAlert}
+              isMobile
+              swipeEnabled={false}
+              onCellSizeChange={setMobileCellSize}
+            />
+
+            {/* Semi-transparent Upper-Middle Clear Callout */}
+            {callout && (
+              <div
+                key={callout.id}
+                style={{
+                  position: 'absolute',
+                  top: '24%',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  pointerEvents: 'none',
+                  textAlign: 'center',
+                  zIndex: 18,
+                  opacity: 0.92,
+                  animation: 'tetrisFloatPop 1s ease-out forwards',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '1.2rem',
+                    fontWeight: 900,
+                    fontStyle: 'italic',
+                    color: callout.color,
+                    textShadow: `0 0 14px ${callout.color}, 0 2px 6px #000`,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {callout.primary}
+                </div>
+                {callout.secondary && (
+                  <div style={{ fontSize: '0.7rem', fontWeight: 900, color: '#fde047', textShadow: '0 2px 5px #000' }}>
+                    {callout.secondary}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Countdown Overlay */}
+            {countdownText && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  pointerEvents: 'none',
+                  zIndex: 25,
+                }}
+              >
+                <div
+                  key={countdownText}
+                  style={{
+                    fontSize: '3.4rem',
+                    fontWeight: 900,
+                    fontStyle: 'italic',
+                    color: countdownText === 'GO!' ? '#fde047' : '#67e8f9',
+                    textShadow: '0 0 24px rgba(6, 182, 212, 0.9), 0 4px 12px #000',
+                  }}
+                >
+                  {countdownText}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 4. BOTTOM CONTROL AREA: Clean Touch Strip (Touch Mode) OR Compact Single-Thumb Gamepad (Button Mode) */}
+          {isTouchMode ? (
+            <div
+              style={{
+                height: '62px',
+                flexShrink: 0,
+                padding: '6px 12px 10px',
+                boxSizing: 'border-box',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                background: 'linear-gradient(180deg, rgba(9, 13, 22, 0.15) 0%, rgba(15, 23, 42, 0.85) 100%)',
+                borderTop: '1px dashed rgba(236, 72, 153, 0.25)',
+              }}
+            >
+              {/* Non-intrusive Left-Corner CCW Helper Pill */}
               <button
                 type="button"
                 onPointerDown={e => {
                   e.preventDefault();
+                  e.stopPropagation();
                   triggerRotate(-1);
                 }}
                 style={{
-                  flex: 1,
-                  height: '38px',
-                  borderRadius: '12px',
-                  border: '1.5px solid rgba(168, 85, 247, 0.65)',
-                  background: 'rgba(88, 28, 135, 0.35)',
+                  height: '36px',
+                  padding: '0 12px',
+                  borderRadius: '999px',
+                  border: '1px solid rgba(168, 85, 247, 0.55)',
+                  background: 'rgba(88, 28, 135, 0.28)',
                   color: '#e9d5ff',
                   fontWeight: 800,
-                  fontSize: '0.8rem',
+                  fontSize: '0.74rem',
                   touchAction: 'none',
+                  flexShrink: 0,
                 }}
               >
                 ↺ 逆轉
               </button>
 
+              {/* Open Unobstructed Single-Finger Slide Zone Hint */}
+              <div
+                style={{
+                  flex: 1,
+                  textAlign: 'center',
+                  pointerEvents: 'none',
+                  color: 'rgba(148, 163, 184, 0.72)',
+                  fontSize: '0.64rem',
+                  fontWeight: 700,
+                  lineHeight: 1.35,
+                }}
+              >
+                <div>👆 單指觸控區（不擋棋盤）</div>
+                <div style={{ color: 'rgba(244, 114, 182, 0.78)' }}>滑動移動 · 點擊旋轉 · 快甩硬降</div>
+              </div>
+
+              {/* Non-intrusive Right-Corner HOLD Helper Pill */}
               <button
                 type="button"
                 onPointerDown={e => {
                   e.preventDefault();
+                  e.stopPropagation();
                   triggerHold();
                 }}
                 style={{
-                  flex: 1,
-                  height: '38px',
-                  borderRadius: '12px',
-                  border: '1.5px solid rgba(6, 182, 212, 0.65)',
-                  background: 'rgba(22, 78, 99, 0.45)',
-                  color: '#67e8f9',
+                  height: '36px',
+                  padding: '0 12px',
+                  borderRadius: '999px',
+                  border: `1px solid ${hud.holdUsed ? 'rgba(148, 163, 184, 0.3)' : 'rgba(6, 182, 212, 0.65)'}`,
+                  background: hud.holdUsed ? 'rgba(30, 41, 59, 0.4)' : 'rgba(22, 78, 99, 0.45)',
+                  color: hud.holdUsed ? '#64748b' : '#67e8f9',
                   fontWeight: 800,
-                  fontSize: '0.78rem',
+                  fontSize: '0.74rem',
                   touchAction: 'none',
+                  flexShrink: 0,
                 }}
               >
                 🔄 暫存
               </button>
             </div>
-
-            <button
-              type="button"
-              onPointerDown={e => {
-                e.preventDefault();
-                triggerRotate(1);
-              }}
+          ) : (
+            <div
               style={{
-                width: '82px',
-                height: '82px',
-                borderRadius: '50%',
-                border: '2px solid #ec4899',
-                background: 'radial-gradient(circle, rgba(236, 72, 153, 0.42) 0%, rgba(15, 23, 42, 0.95) 100%)',
-                boxShadow: '0 0 20px rgba(236, 72, 153, 0.38)',
-                color: '#fdf2f8',
-                fontWeight: 900,
-                fontSize: '1.05rem',
-                touchAction: 'none',
+                flexShrink: 0,
+                padding: '6px 12px 10px',
+                boxSizing: 'border-box',
                 display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
+                justifyContent: dockJustify,
+                background: 'linear-gradient(180deg, rgba(9, 13, 22, 0.35) 0%, rgba(15, 23, 42, 0.96) 100%)',
+                borderTop: '1px solid rgba(6, 182, 212, 0.22)',
               }}
             >
-              <span style={{ fontSize: '1.4rem', lineHeight: 1 }}>↻</span>
-              <span style={{ fontSize: '0.68rem' }}>順轉</span>
-            </button>
-          </div>
+              {/* Ergonomic Single-Thumb 2-Row Compact Cluster (max 324px wide) */}
+              <div
+                style={{
+                  width: '100%',
+                  maxWidth: '324px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '7px',
+                }}
+              >
+                {/* Row 1 (Auxiliary 35px): HOLD · CCW · HARD DROP */}
+                <div style={{ display: 'flex', gap: '7px', height: '35px' }}>
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      triggerHold();
+                    }}
+                    style={{
+                      flex: 1,
+                      borderRadius: '10px',
+                      border: `1px solid ${hud.holdUsed ? 'rgba(148, 163, 184, 0.28)' : 'rgba(6, 182, 212, 0.6)'}`,
+                      background: hud.holdUsed ? 'rgba(30, 41, 59, 0.45)' : 'rgba(22, 78, 99, 0.45)',
+                      color: hud.holdUsed ? '#64748b' : '#67e8f9',
+                      fontWeight: 800,
+                      fontSize: '0.75rem',
+                      touchAction: 'none',
+                    }}
+                  >
+                    🔄 暫存
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      triggerRotate(-1);
+                    }}
+                    style={{
+                      flex: 1,
+                      borderRadius: '10px',
+                      border: '1px solid rgba(168, 85, 247, 0.6)',
+                      background: 'rgba(88, 28, 135, 0.35)',
+                      color: '#e9d5ff',
+                      fontWeight: 800,
+                      fontSize: '0.75rem',
+                      touchAction: 'none',
+                    }}
+                  >
+                    ↺ 逆轉
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      triggerHardDrop();
+                    }}
+                    style={{
+                      flex: 1.25,
+                      borderRadius: '10px',
+                      border: '1.5px solid #facc15',
+                      background: 'linear-gradient(135deg, rgba(250, 204, 21, 0.24), rgba(234, 88, 12, 0.36))',
+                      color: '#fde047',
+                      fontWeight: 900,
+                      fontSize: '0.77rem',
+                      touchAction: 'none',
+                    }}
+                  >
+                    ⏬ 硬降
+                  </button>
+                </div>
+
+                {/* Row 2 (Primary Single-Thumb Arc 48px): LEFT · SOFT DROP · RIGHT · CW ROTATE */}
+                <div style={{ display: 'flex', gap: '7px', height: '48px' }}>
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      pressDirection(-1);
+                    }}
+                    onPointerUp={() => releaseDirection(-1)}
+                    onPointerCancel={() => releaseDirection(-1)}
+                    onPointerLeave={() => releaseDirection(-1)}
+                    style={{
+                      flex: 1.05,
+                      borderRadius: '12px',
+                      border: '1.5px solid rgba(6, 182, 212, 0.62)',
+                      background: 'rgba(15, 23, 42, 0.92)',
+                      color: '#67e8f9',
+                      fontSize: '1.15rem',
+                      fontWeight: 900,
+                      touchAction: 'none',
+                    }}
+                  >
+                    ⬅️
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      inputRef.current.softDrop = true;
+                    }}
+                    onPointerUp={() => {
+                      inputRef.current.softDrop = false;
+                    }}
+                    onPointerCancel={() => {
+                      inputRef.current.softDrop = false;
+                    }}
+                    onPointerLeave={() => {
+                      inputRef.current.softDrop = false;
+                    }}
+                    style={{
+                      flex: 0.9,
+                      borderRadius: '12px',
+                      border: '1px solid rgba(148, 163, 184, 0.45)',
+                      background: 'rgba(30, 41, 59, 0.88)',
+                      color: '#e2e8f0',
+                      fontWeight: 800,
+                      fontSize: '0.74rem',
+                      touchAction: 'none',
+                    }}
+                  >
+                    ⬇️ 軟降
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      pressDirection(1);
+                    }}
+                    onPointerUp={() => releaseDirection(1)}
+                    onPointerCancel={() => releaseDirection(1)}
+                    onPointerLeave={() => releaseDirection(1)}
+                    style={{
+                      flex: 1.05,
+                      borderRadius: '12px',
+                      border: '1.5px solid rgba(6, 182, 212, 0.62)',
+                      background: 'rgba(15, 23, 42, 0.92)',
+                      color: '#67e8f9',
+                      fontSize: '1.15rem',
+                      fontWeight: 900,
+                      touchAction: 'none',
+                    }}
+                  >
+                    ➡️
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.preventDefault();
+                      triggerRotate(1);
+                    }}
+                    style={{
+                      flex: 1.18,
+                      borderRadius: '12px',
+                      border: '1.5px solid #ec4899',
+                      background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.36), rgba(88, 28, 135, 0.5))',
+                      boxShadow: '0 0 14px rgba(236, 72, 153, 0.28)',
+                      color: '#fdf2f8',
+                      fontWeight: 900,
+                      fontSize: '0.84rem',
+                      touchAction: 'none',
+                    }}
+                  >
+                    ↻ 順轉
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -3373,6 +3875,8 @@ export default function TetrisPage({ user }) {
 
   return (
     <div
+      className="tetris-root"
+      onContextMenu={e => e.preventDefault()}
       style={{
         minHeight: 'calc(100dvh - var(--guest-banner-height, 0px))',
         width: '100%',
@@ -3382,6 +3886,16 @@ export default function TetrisPage({ user }) {
       }}
     >
       <style>{`
+        .tetris-root, .tetris-root * {
+          -webkit-touch-callout: none !important;
+          -webkit-user-select: none !important;
+          user-select: none !important;
+          -webkit-tap-highlight-color: transparent;
+        }
+        .tetris-root input[type="text"] {
+          -webkit-user-select: text !important;
+          user-select: text !important;
+        }
         @keyframes tetrisDangerPulse {
           0% { box-shadow: 0 0 8px rgba(239, 68, 68, 0.35); border-color: rgba(239, 68, 68, 0.55); }
           100% { box-shadow: 0 0 20px rgba(239, 68, 68, 0.95); border-color: #ef4444; }
@@ -3477,6 +3991,7 @@ export default function TetrisPage({ user }) {
           }}
           onStartSprint={startSprintGame}
           onOpenSettings={() => setShowSettings(true)}
+          onOpenRulebook={() => setShowRulebook(true)}
           onBackToChat={handleBackToChat}
           onRegisterUpgrade={handleGuestRegister}
         />
@@ -3492,6 +4007,11 @@ export default function TetrisPage({ user }) {
       {renderMultiplayerResultModal()}
       {renderSprintResultModal()}
       {renderSettingsModal()}
+      <TetrisRulebookModal
+        open={showRulebook}
+        onClose={() => setShowRulebook(false)}
+        onOpenSettings={() => setShowSettings(true)}
+      />
     </div>
   );
 }
